@@ -39,6 +39,25 @@ All 92 elements from H to U, the targets SRIM accepts (it takes no heavier eleme
   about 20% between neighbouring elements, Pb and Bi included, so treat the low-energy end
   as rough.
 
+## Alloys
+
+`p`, `d`, `t`, `h` and `a` in stainless steels 316, 316L and 316H: `<particle>_in_SS316.txt`,
+`_SS316L`, `_SS316H`. `alloys.csv` holds each alloy's density, mean atomic mass and sources;
+`alloy_composition.csv` its elements.
+
+- **Composition:** PNNL-15870 Rev. 2 (2021) weight fractions, materials 333 (316) and 334
+  (316L), from ASTM A276: Cr and Ni at the middle of their ranges, Mo 2.5%, C, Mn, P, S and Si
+  at their maximums, Fe the balance, N left out. 316H (not in PNNL) is 316 with C at 0.07%, the
+  middle of 0.04–0.10%; its Mn and Si limits are assumed as for 316 (not checked against ASTM).
+- **Atom fractions** for SRIM: x_i = (w_i/M_i) / Σ_j (w_j/M_j), with the CIAAW atomic weights
+  of the element tables. **Mean atomic mass** 1 / Σ (w_i/M_i): 55.2905 u (316), 55.3906 u
+  (316L), 55.3105 u (316H). **Density** 8.00 g/cm³ (PNNL, from MatWeb).
+- **SRIM:** compound correction 1 (none), so SRIM adds the element stoppings by Bragg's rule.
+  Stopping is per average atom; convert with the alloy's density and mean atomic mass.
+- **Check:** each alloy table equals the atom-weighted sum of the element tables to 0.07%
+  (the 4 printed digits), for all five projectiles.
+- Made with `scripts/srim/make_alloy_tables.py` (run on Windows, SRIM-2013 SR Module).
+
 ## SRIM settings
 
 | SR.IN field | Value |

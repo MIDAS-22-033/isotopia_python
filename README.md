@@ -28,7 +28,7 @@ one `State` object instead of global arrays.
 | `isotopia_py/fortran.py` | – | gfortran number formatting, list-directed reads, `locate`/`pol1`, float32 helpers |
 | `isotopia_py/compare.py` | `samples/verify` | numeric comparison of two output directories |
 | `isotopia_py/io.py` | – | readers for `.inp` and `.act` files, for post-processing |
-| `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U, converted to MeV/cm; the default stopping power (see items 7 and 9 below) |
+| `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U and in stainless steels 316, 316L and 316H, converted to MeV/cm; the default stopping power (see items 7, 9 and 13 below) |
 | `isotopia_py/energyloss.py` | – (new) | energy loss through a layer: thickness from (E_in, E_out) and exit energy from (E_in, thickness); used for the `thickness` input (see items 8 and 9 below) |
 
 ## Setup
@@ -303,3 +303,22 @@ Later changes that are not in the Fortran:
      threshold lies between the last table energy inside the window and the next one
      outside it can now appear with a small rate.
    - **Changed module**: `data.py` (`crosssections`, `_positive_in_window`).
+13. **SRIM tables for stainless steels 316, 316L and 316H** (new; tables only):
+   - `p`, `d`, `t`, `h` and `a` in `SS316`, `SS316L` and `SS316H`, 1 keV to 250 MeV, with the
+     same SRIM settings as the element tables: `srim.load_alloy_table("p", "SS316")`.
+   - **Compositions** (`isotopia_py/srim_tables/alloy_composition.csv`): the weight fractions
+     of [PNNL-15870 Rev. 2](https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-15870Rev2.pdf),
+     materials 333 (316) and 334 (316L), from ASTM A276: Cr and Ni at the middle of their
+     ranges, Mo 2.5%, C, Mn, P, S and Si at their maximums, Fe the balance, N left out.
+     PNNL has no 316H; it is the 316 entry with C at the middle of the 316H range (0.07%).
+     Its Mn and Si limits are taken as for 316 and are not yet checked against ASTM.
+   - Weight fractions are converted to the atom fractions SRIM needs with the CIAAW atomic
+     weights of the data sheet; they match PNNL's printed atom fractions.
+   - **Density** 8.00 g/cm³ for all three (PNNL, 3 significant digits).
+   - **Check**: each alloy table equals the atom-weighted sum of its element tables (Bragg's
+     rule, which SRIM applies to alloys) to 0.07% (`tests/test_srim.py`). Within the ASTM
+     ranges, the composition changes the stopping per gram by under 0.4% for protons and
+     0.9% for alphas above 0.1 MeV.
+   - **Not yet usable as a layer**: the `layer` keyword still takes elements only.
+   - **Changed module**: `srim.py` (alloy tables: `alloy_inputs`, `load_alloy_table`;
+     `read_table` accepts several target elements). New: `scripts/srim/make_alloy_tables.py`.
