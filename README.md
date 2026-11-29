@@ -28,15 +28,20 @@ one `State` object instead of global arrays.
 | `isotopia_py/fortran.py` | – | gfortran number formatting, list-directed reads, `locate`/`pol1`, float32 helpers |
 | `isotopia_py/compare.py` | `samples/verify` | numeric comparison of two output directories |
 | `isotopia_py/io.py` | – | readers for `.inp` and `.act` files, for post-processing |
+| `isotopia_py/decaylib.py` | – (new) | every decay mode, branching ratio and daughter isomeric state from the same decay files |
+| `isotopia_py/matrix.py` | – (new) | general Bateman solver N(t) = exp(Mt) N(0): decay network plus reaction terms |
+| `isotopia_py/irradiation.py` | – (new) | irradiation + cooling of a target with the matrix solver, rates taken from a port run |
+| `isotopia_py/daughters.py` | `reactionrates.f90` (weights) | reactions on products (multiple hits) inside an A/Z window, rates from the target's energy grid and weights |
+| `isotopia_py/isotopia_compat.py` | `equations.f90` | ISOTOPIA-compatible mode: the port's equations, defects included, as one matrix exponential (for validation) |
 | `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U and in stainless steels 316, 316L and 316H, converted to MeV/cm; the default stopping power (see items 7, 9 and 13 below) |
 | `isotopia_py/energyloss.py` | – (new) | energy loss through a layer: thickness from (E_in, E_out) and exit energy from (E_in, thickness); used for the `thickness` input (see items 8 and 9 below) |
 
 ## Setup
 
-Python 3.10+ with NumPy. The port needs ISOTOPIA's `files/` folder (abundances, decay
-data, neutron and photon spectra) and the cross-section library. It stands alone: `files/`
-and `samples/` are part of this repository, and only the library has to be downloaded into
-it:
+Python 3.10+ with NumPy (and SciPy for `matrix.py`). The port needs ISOTOPIA's `files/` folder
+(abundances, decay data, neutron and photon spectra) and the cross-section library. It stands
+alone: `files/` and `samples/` are part of this repository, and only the library has to be
+downloaded into it:
 
 ```text
 isotopia_python/        # this repository
@@ -89,8 +94,93 @@ st.Tgrid                        # the time grid [s]
 st.reaction_rate[(43, 99, 1)]   # reaction constant [s^-1]
 ```
 
+**Double hitting is on by default** (not in the Fortran): after the port computes the
+reaction rates, the inventories come from the matrix solver with every reaction
+product inside ISOTOPIA's own window (`Zdepth`, `Adepth`) hit by the beam too, and
+decay through the full decay network. The output files are the same; `isotopia.out`
+ends each target with a double-hitting summary, and `missing_cross_sections.txt`
+lists the nuclides whose cross sections are missing (see *Matrix solver*). The input
+line `hits n` turns it off and gives the port's single-hit results;
+`fortran_defaults=True` (used for the comparisons with the Fortran) turns it off too.
+The first run of a target reads several thousand library tables (tens of seconds or
+more); later runs in the same process reuse them.
+
 Nuclides are keyed `(Z, A, isomer)` with isomer `-1` = total, `0` = ground state,
 `1` = first isomer, `2` = second.
+
+## Matrix solver
+
+`matrix.py` is the general solver for multiple hits. It stacks all nuclides in
+a vector and solves dN/dt = M N exactly with a matrix exponential (manual
+Eq. 4.1), so the time grid only chooses output points. M holds every decay
+branch (isomeric transitions, chains of any length, read by `decaylib.py`)
+and, during irradiation, the reactions on the target and, optionally, on its
+products inside an A/Z window. The main run uses it by default (double hitting,
+below).
+
+Decay only:
+
+```python
+from isotopia_py.matrix import decay
+inv = decay({(42, 99, 0): 1e15}, times=[0, 3600, 86400])   # Mo-99, times in s
+inv[(43, 99, 1)]            # Tc-99m atoms at each time
+inv.activity((43, 99, 1))   # Tc-99m activity [Bq]
+inv.warnings                # truncated chains, untracked fission, data issues
+```
+
+Irradiation, with the beam, target and reaction rates of a port run:
+
+```python
+from isotopia_py import run
+from isotopia_py.irradiation import Irradiation, irradiate, isotopia_times
+st = run(open("isotopia.inp").read().splitlines(), outdir="results")
+irr = Irradiation.from_state(st)                 # target, N0, R_T, R_T->i, times
+inv = irradiate(irr, isotopia_times(st))         # ISOTOPIA's 101 output times
+inv[(43, 99, 1)]                                 # Tc-99m atoms
+inv.warnings                                     # also rate inconsistencies
+```
+
+Differences from ISOTOPIA in this mode are listed in `irradiation.py`: full
+decay feeding (defects 1-4), target decay and refeeding of the target by
+decay, and state-resolved isomer rates. A product missing from the decay
+library stops the run with the file and nuclide; pass `on_missing="warn"` to
+keep it as a chain end with a warning. For a natural target, `run` keeps only
+the last isotope, so `from_state` has to be called per isotope.
+
+Multiple hits: every nuclide inside an A/Z window around the target that has
+cross sections in the library is hit too. Its rates are ISOTOPIA's own sum
+over the energy grid and weights (rebuilt from the port and checked against
+every target rate), applied to its library files:
+
+```python
+from isotopia_py.daughters import Window, irradiate_with_hits
+inv = irradiate_with_hits(st, Window(A_below=8, A_above=2, Z_below=3, Z_above=2))
+inv[(43, 98, 0)]               # Tc-98, made only by second hits at 12-16 MeV
+inv[(0, 0, 0)]                 # atoms that left the window ("outside_window")
+```
+
+Hit nuclides deplete the way ISOTOPIA actually depletes the target: at the
+non-elastic rate for charged particles and photons, and at the total cross
+section (elastic included) for neutrons with self-shielding. Every nuclide with
+cross sections in the library is hit, whatever its half-life. The library has
+unstable nuclides as targets only if they live about a day or longer, so a nuclide
+without cross sections is assumed not to be hit if it lives less than a day; if it
+is stable, lives a day or longer or has no decay data, its cross sections are
+missing and it is reported (warnings, and in the main run `isotopia.out` and
+`missing_cross_sections.txt`). Assumptions and limits are in the `daughters.py`
+docstring.
+
+`isotopia_compat.compat_inventory(st)` reproduces the port's own equations,
+defects included, with the same matrix machinery. It exists to check the
+solver against the port and is not a physics model.
+
+Tests: `tests/test_matrix.py` (decay), `tests/test_irradiation.py`
+(closed-form irradiation cases; compatibility mode against the port on every
+sample; full mode against the port for products that neither code feeds by
+decay) and `tests/test_daughters.py` (multiple hits: closed forms, the rebuilt
+weights against every port rate, perturbation theory on p + Mo-100). The
+Mo-100 hit tests need the daughters' library folders (`p/Mo099`, `p/Tc099`,
+...). Run them with `python -m pytest`.
 
 ## Checking against the Fortran
 
