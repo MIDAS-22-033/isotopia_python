@@ -23,11 +23,15 @@ version with no code change):
 
 1. Channels         A solver lists the channels (hit nuclide -> product) whose product is
                     the DI or can decay or react into it:
-                      "port"    the port's analytic equations (kinetics.py): the DI and its
-                                one beta parent, made from the target
+                      "auto"    (default) the solver the main run used: "hits" with the
+                                run's own window (daughters.port_window) when double
+                                hitting is on (the default; kinetics.equations), "port"
+                                when the input says 'hits n'
+                      "port"    the port's analytic equations (kinetics._equations): the DI
+                                and its one beta parent, made from the target
                       "matrix"  Nate's matrix solver (irradiation.py), target reactions only
                       "hits"    the matrix solver with every product hit too (daughters.py,
-                                double hitting); needs a daughters.Window
+                                double hitting); window default daughters.port_window(st)
 2. Source per point Each channel's file is read and every energy point of the rate
                     integral is tagged: file type from its header and columns, IAEA
                     evaluated range from where dxs > 0 (source_tags).
@@ -44,6 +48,7 @@ the port does), rates s^-1, times s, amounts atoms.
 """
 from __future__ import annotations
 
+import copy
 import os
 import textwrap
 from dataclasses import dataclass, field
@@ -61,6 +66,7 @@ Nuclide = tuple[int, int, int]    # project convention (Z, A, I), I = 0 ground, 
 MB_TO_CM2 = 1e-27                 # the port's own conversion factor (rates.py)
 FD_STEP = 1e-4                    # relative rate change for the finite differences
 SELFCHECK_RTOL = 1e-3             # rebuilt rate vs the solver's rate
+MAIN_RUN_RTOL = 1e-6              # DI atoms of the "auto" solver vs the main run's
 
 # Data-source tags, attached to every energy point of every channel
 IAEA, IAEA_EXTENDED, TENDL, USER = "IAEA", "IAEA-extended", "TENDL", "user"
@@ -264,27 +270,33 @@ class Solver(Protocol):
 
 
 class PortSolver:
-    """The port's own kinetics (kinetics.equations, ISOTOPIA's analytic solution).
+    """The port's own single-hit kinetics (kinetics._equations, ISOTOPIA's analytic solution).
 
     The port feeds a product from the target and from one beta parent (Z-1 or Z+1, same
-    A), with the defects listed in equations_f90_findings.md.
+    A), with the defects listed in equations_f90_findings.md. Since double hitting became
+    the default, the main run replaces these inventories with the matrix solver's
+    (kinetics.equations); this solver describes the single-hit result ('hits n').
 
-    How the rerun works: kinetics.equations recomputes every inventory from
-    st.reaction_rate. We change one rate, run it, read the DI, and in the end restore the
-    original rates and run it once more, which restores the State exactly. Only
-    single-isotope targets are supported (a natural target keeps running sums).
+    How the rerun works: kinetics._equations recomputes every inventory from
+    st.reaction_rate. It runs on a working copy of the State (_working_copy), so the
+    State the main run produced is never changed. Only single-isotope targets are
+    supported (a natural target keeps running sums).
     """
 
     def __init__(self, st, di: Nuclide):
-        from .kinetics import equations
+        from .kinetics import _equations
         if st.flagnatural:
             raise NotImplementedError("natural targets: call data_provenance inside the "
                                       "isotope loop of run.natural (not implemented yet)")
-        self.st, self._equations = st, equations
+        self.st, self._equations = st, _equations
+        self.work = _working_copy(st)
         self.di = port_key(st, di)
         self.times = np.asarray(st.Tgrid[: NUMTIME + 1], dtype=float)
         self.eoi = st.Ntime
         self.warnings: list[str] = []
+        if getattr(st, "flaghits", False):
+            self.warnings.append("solver 'port' labels the single-hit result; this run "
+                                 "reports double-hitting results (use solver 'auto')")
         self._keys: dict[ChannelSpec, Key] = {}
 
     def channels(self) -> list[ChannelSpec]:
@@ -306,18 +318,33 @@ class PortSolver:
         return specs
 
     def di_atoms(self, scale: dict[ChannelSpec, float]) -> np.ndarray:
-        st = self.st
+        work = self.work
         keys = {self._keys[s]: f for s, f in scale.items()}
-        saved = {k: st.reaction_rate[k] for k in keys}
+        saved = {k: work.reaction_rate[k] for k in keys}
         try:
             for k, f in keys.items():
-                st.reaction_rate[k] = np.float32(float(saved[k]) * f)
-            self._equations(st)
-            return np.asarray(st.Niso[self.di][: NUMTIME + 1], dtype=float).copy()
+                work.reaction_rate[k] = np.float32(float(saved[k]) * f)
+            with np.errstate(all="ignore"):     # as kinetics.equations runs it
+                self._equations(work)
+            return np.asarray(work.Niso[self.di][: NUMTIME + 1], dtype=float).copy()
         finally:
             for k, r in saved.items():
-                st.reaction_rate[k] = r
-            self._equations(st)          # back to the original inventories
+                work.reaction_rate[k] = r
+
+
+def _working_copy(st):
+    """A copy of the State whose arrays can be changed without touching `st`.
+
+    Every field is deep-copied (copy.deepcopy copies nested dicts and arrays too) except
+    those that cannot be copied, such as the open output file, which are shared.
+    """
+    work = copy.copy(st)
+    for name, value in vars(st).items():
+        try:
+            setattr(work, name, copy.deepcopy(value))
+        except TypeError:
+            pass
+    return work
 
 
 class MatrixSolver:
@@ -398,17 +425,24 @@ class MatrixSolver:
         return np.asarray(inv[self.di], dtype=float)
 
 
-def make_solver(st, di: Nuclide, solver: str | Solver, window: Window | None = None):
-    """Return (name, Solver) for solver = "port", "matrix", "hits" or a Solver object."""
+def make_solver(st, di: Nuclide, solver: str | Solver = "auto",
+                window: Window | None = None) -> tuple[str, Solver]:
+    """Return (name, Solver) for solver = "auto", "port", "matrix", "hits" or a Solver object.
+
+    "auto" picks the solver whose numbers the main run reports: "hits" with the run's
+    own window when double hitting is on (st.flaghits, the default since the team's
+    pull request #7), otherwise "port". "hits" without a window uses that same window.
+    """
+    from .daughters import port_window
+    if solver == "auto":
+        solver = "hits" if getattr(st, "flaghits", False) else "port"
     name = solver if isinstance(solver, str) else type(solver).__name__
     if solver == "port":
         solver = PortSolver(st, di)
     elif solver == "matrix":
         solver = MatrixSolver(st, di)
     elif solver == "hits":
-        if window is None:
-            raise ValueError("solver='hits' needs window=daughters.Window(...)")
-        solver = MatrixSolver(st, di, window)
+        solver = MatrixSolver(st, di, window or port_window(st))
     return name, solver
 
 
@@ -502,7 +536,7 @@ class Provenance:
 # 5. Building the labels for a route
 # =====================================================================================
 
-def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
+def data_provenance(st, di: Nuclide, solver: str | Solver = "auto",
                     window: Window | None = None, grid: RateGrid | None = None,
                     fd_step: float = FD_STEP) -> Provenance:
     """Which cross-section data the DI amount of the route just run rests on.
@@ -513,10 +547,11 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
         Port state after isotopia_py.run.run (single-isotope target).
     di : Nuclide
         Desired isotope (Z, A, I), e.g. (43, 99, 1) for Tc-99m.
-    solver : "port", "matrix", "hits" or a Solver
-        Use the solver that produces the numbers you report. "hits" needs `window`.
+    solver : "auto", "port", "matrix", "hits" or a Solver
+        Default "auto": the solver whose numbers the main run reports (see make_solver).
     window : daughters.Window, optional
-        Network limit for solver="hits".
+        Network limit for solver="hits"; default daughters.port_window(st), as the main
+        run uses.
     grid : daughters.RateGrid, optional
         Default: daughters.rate_grid(st), checked against the port's rates.
     fd_step : float
@@ -529,6 +564,8 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
     if grid is None:
         grid = rate_grid(st)
         check_rate_grid(st, grid)           # raises if the weights do not match the port
+    reproduces_main_run = (solver in ("auto", "hits") and window is None
+                           and getattr(st, "flaghits", False))
     name, solver = make_solver(st, di, solver, window)
 
     # --- Source shares of every channel that can feed the DI ---------------------------
@@ -548,6 +585,13 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
                             if total > 0 else 0.0) for src in SOURCES})
 
     warnings = list(solver.warnings) + [w for s in specs for w in sources[s][2]]
+    if reproduces_main_run:
+        # The labels must describe the numbers the main run reported (kinetics.equations)
+        main = np.asarray(st.Niso[port_key(st, di)][: len(N0)], dtype=float)
+        if not np.allclose(N0, main, rtol=MAIN_RUN_RTOL, atol=0.0):
+            warnings.append(f"{_label(di)}: the solver gives {N0[solver.eoi]:.6e} atoms at EOI, "
+                            f"the main run {main[solver.eoi]:.6e}; labels may not match "
+                            "(different decay data folders?)")
     if not specs or N0[solver.eoi] <= 0:
         warnings.append(f"{_label(di)}: not produced in this route; no data sources to label")
     libraries = sorted({c.library for c in channels})

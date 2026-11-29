@@ -17,6 +17,7 @@ import pytest
 
 from isotopia_py import xs_provenance as xp
 from isotopia_py.daughters import RateGrid, Window
+from isotopia_py.decaylib import default_decay_dir
 from isotopia_py.inputdeck import data_directories
 
 KEY = (43, 99, 1)            # Tc99m as ISOTOPIA keys it
@@ -208,16 +209,19 @@ def test_same_situation_gives_same_sentence():
 # p + Mo100 -> Tc-99m on the real library; expectations read from the library files
 # ------------------------------------------------------------------------------------
 
-# Data folders as the code finds them (same as tests/test_samples.py)
+# Data folders as the code finds them (same as tests/test_samples.py). The main run
+# loads decay data from decaylib.default_decay_dir() since double hitting became the
+# default, so that folder is needed too.
 ISOTOPIA, LIBS = (Path(d) for d in data_directories())
-needs_library = pytest.mark.skipif(not (LIBS / "p" / "Mo100").is_dir(),
-                                   reason="needs isotopia.libs/p/Mo100")
+needs_library = pytest.mark.skipif(
+    not ((LIBS / "p" / "Mo100").is_dir() and default_decay_dir().is_dir()),
+    reason="needs isotopia.libs/p/Mo100 and the decay data at decaylib.default_decay_dir()")
 
 
-def _run(ebeam: float, eback: float):
+def _run(ebeam: float, eback: float, hits: bool = True):
     from isotopia_py.run import run
     lines = ["projectile p", "element Mo", "mass 100",
-             f"Ebeam {ebeam}", f"Eback {eback}", "Ibeam 0.15"]
+             f"Ebeam {ebeam}", f"Eback {eback}", "Ibeam 0.15"] + ([] if hits else ["hits n"])
     with tempfile.TemporaryDirectory() as outdir, open(Path(outdir) / "out.txt", "w") as out:
         return run(lines, out=out, outdir=outdir)
 
@@ -250,13 +254,38 @@ def test_mo100_labels_follow_the_library_files():
 
 
 @needs_library
-def test_mo100_port_rates_rebuilt_and_state_restored():
-    """No self-check warning, and the port's inventories are unchanged afterwards."""
+def test_mo100_auto_reproduces_the_main_run():
+    """Double hitting is on by default: 'auto' uses it, matches the main run's Tc-99m
+    atoms at every time (no self-check warning), and finds second-hit channels."""
+    st = _run(16.0, 12.0)
+    assert st.flaghits
+    before = np.array(st.Niso[KEY], copy=True)
+    p = xp.data_provenance(st, (43, 99, 1))
+    assert p.solver == "hits"
+    assert not any("labels may not match" in w for w in p.warnings)
+    assert any(c.spec.hit != (42, 100, 0) for c in p.channels)
+    assert np.array_equal(st.Niso[KEY], before)          # the main run's State is untouched
+
+
+@needs_library
+def test_mo100_auto_without_hits_uses_the_port():
+    """Input 'hits n': 'auto' uses the port's equations, with no single-hit warning."""
+    st = _run(16.0, 12.0, hits=False)
+    p = xp.data_provenance(st, (43, 99, 1))
+    assert p.solver == "port"
+    assert not any("labels may not match" in w or "single-hit" in w for w in p.warnings)
+
+
+@needs_library
+def test_mo100_port_solver_leaves_the_state_untouched():
+    """The port reruns on a copy: the main run's (double-hitting) inventories are unchanged,
+    and the result is flagged as describing the single-hit numbers."""
     st = _run(16.0, 12.0)
     before = np.array(st.Niso[KEY], copy=True)
     p = xp.data_provenance(st, (43, 99, 1), "port")
-    assert not any("labels may not match" in w for w in p.warnings)
     assert np.array_equal(st.Niso[KEY], before)
+    assert any("single-hit" in w for w in p.warnings)
+    assert not any("labels may not match" in w for w in p.warnings)
 
 
 @needs_library
@@ -270,8 +299,8 @@ def test_mo100_solvers_agree_on_labels():
 
 
 @needs_library
-def test_mo100_double_hitting_finds_second_hit_channels():
-    """With every product hit, channels on products appear and their rates are rebuilt."""
+def test_mo100_double_hitting_with_a_chosen_window():
+    """An explicit window is used as given; channels on products appear."""
     st = _run(16.0, 12.0)
     p = xp.data_provenance(st, (43, 99, 1), "hits", window=Window(2, 1, 1, 1))
     assert any(c.spec.hit != (42, 100, 0) for c in p.channels)

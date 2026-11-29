@@ -20,13 +20,13 @@ from isotopia_py.run import run
 from isotopia_py.xs_provenance import data_provenance, report_provenance, compare_provenance
 
 st = run(input_lines, out=out, outdir=outdir)            # the normal port run
-p = data_provenance(st, (43, 99, 1), solver="port")     # Tc-99m; or "matrix", "hits"
+p = data_provenance(st, (43, 99, 1))                    # Tc-99m; labels what the run reported
 print(report_provenance(p))
 print(compare_provenance(p_route_a, p_route_b))         # fixed sentence for two routes
 ```
 
-`python scripts/xs_provenance_example.py [--solver port|matrix|hits]` runs p + Mo-100 → Tc-99m
-at 16→12 MeV and at 70→50 MeV.
+`python scripts/xs_provenance_example.py [--solver auto|port|matrix|hits]` runs p + Mo-100 →
+Tc-99m at 16→12 MeV and at 70→50 MeV.
 
 ## The four labels
 
@@ -44,9 +44,15 @@ labels say where the data come from. They do not say how far any cross section m
 
 ## How the shares are computed
 
-1. **Channels.** The chosen solver lists every channel whose product is the DI or can decay or
-   react into it: `"port"` (the port's analytic equations), `"matrix"` (Nate's matrix
-   solver) or `"hits"` (the matrix solver with double hitting, needs a `daughters.Window`).
+1. **Channels.** A solver lists every channel whose product is the DI or can decay or
+   react into it. The default, `"auto"`, picks the solver whose numbers the main run
+   reports. Since the team made double hitting the default (pull request #7), that is
+   `"hits"`: the matrix solver with every product inside the run's own Z/A window hit
+   too (`daughters.port_window`). If the input says `hits n`, it is `"port"`: the port's
+   single-hit equations. You can also ask for `"port"`, `"matrix"` (matrix solver, target
+   reactions only) or `"hits"` with your own `daughters.Window`. With `"auto"`, the
+   module checks that its DI amount equals the main run's at every output time, and
+   warns if not (the labels would then describe a different number).
 2. **One channel.** The rate is a sum over the energy grid, R = scale · Σ w_k σ_k
    (manual Eq. 4.20; Eq. 4.11 for neutrons and photons). Each term is credited to the source
    of its energy point. The output is the share of the channel's rate per source, over the
@@ -86,6 +92,10 @@ from the library files too, so they keep passing after an update.
 - Only residual-production cross sections are labelled. The burnup (non-elastic) cross
   section and decay data are not.
 - Natural-element targets are not supported yet.
+- The weights come from rerunning the solver once per channel and direction, so labelling
+  costs about two extra irradiations per channel (about 10 s per route for p + Mo-100
+  with double hitting). The `"port"` solver reruns on a copy of the State, so the main
+  run's results are never changed.
 - Weights are a linear measure. They describe how much the DI depends on each channel near
   the computed result, not what happens for large changes.
 - The output always ends with the note: *The DI yield depends directly on these cross
@@ -95,12 +105,12 @@ from the library files too, so they keep passing after an update.
 ## Files
 
 - `isotopia_py/xs_provenance.py`: the module (self-contained).
-- `tests/test_xs_provenance.py`: 18 tests (made-up files for the rules; p + Mo-100 on the
+- `tests/test_xs_provenance.py`: 20 tests (made-up files for the rules; p + Mo-100 on the
   real library, with expectations read from the library files).
 - `scripts/xs_provenance_example.py`: p + Mo-100 → Tc-99m at two energy windows.
 - `scripts/survey_xs_sources.py`: CSV of which library files are IAEA evaluations, and over
   which energies.
 
 No module outside Extension 6 was edited. The module reads, without changing them,
-`daughters.rate_grid`, `check_rate_grid`, `hit_reactions`, `_residual_files` (Nate),
-`irradiation`, `matrix`, `kinetics` and `decaylib`.
+`daughters.rate_grid`, `check_rate_grid`, `hit_reactions`, `_residual_files`, `port_window`,
+`kinetics._equations`, `irradiation`, `matrix` and `decaylib`.
