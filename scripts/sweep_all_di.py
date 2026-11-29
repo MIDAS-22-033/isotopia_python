@@ -9,7 +9,7 @@ same settings read the same cache.
 
     python scripts/sweep_all_di.py --de 1 --jobs 8                      # full sweep
     python scripts/sweep_all_di.py --de 1 --estimate 60                 # time estimate only
-    python scripts/sweep_all_di.py -p p --targets Mo100 Cu65 --de 5     # a subset
+    python scripts/sweep_all_di.py -p p --targets Mo100 Mo_nat --de 5   # a subset
 
 Outputs (in --out, default runs/sweep_all_di):
     full_table.csv.gz   one row per run and product: all inputs and outputs (gzip)
@@ -18,6 +18,9 @@ Outputs (in --out, default runs/sweep_all_di):
     runs.csv            one row per run: inputs, Eback, Leff, stopping model, status,
                         number of products and the run's ISOTOPIA warnings
     summary.txt         settings, assumptions, counts, run time, warnings
+    natural_*           the same four tables for natural-abundance targets (e.g.
+                        Mo_nat): one ISOTOPIA 'mass 0' run per element and energy,
+                        cached like any run (switch off with --no-natural)
     estimate.txt        (--estimate only) measured time per run and the projection
 
 Needs ISOTOPIA_DIR (and ISOTOPIA_LIBS), exactly as for `isotopia_py.run`.
@@ -83,14 +86,16 @@ def _molar_mass(path: str, Z: int, A: int) -> float | None:
         return None
 
 
-def products(st, target: opt.Target):
+def products(st, target: opt.Target, target_isotopes: frozenset[int] = frozenset()):
     """(ISOTOPIA key, state I) of every product with a nonzero atom count.
 
     A nuclide without isomers is stored by ISOTOPIA as 'total' (is = -1) and is
     reported as the ground state (I = 0); one with isomers is reported per state
-    (0, 1, 2), never as the total, so nothing is counted twice. The target's own
-    ground state is the unreacted target, not a product, and is left out.
+    (0, 1, 2), never as the total, so nothing is counted twice. The ground state of
+    the target material is not a product and is left out: the target nuclide, or
+    for a natural target every isotope in `target_isotopes` (mass numbers).
     """
+    material = {(target.Z, A) for A in target_isotopes} | {(target.Z, target.A)}
     states_by_za: dict[tuple[int, int], set[int]] = {}
     for Z, A, is_ in list(st.Niso.keys()):
         if Z >= 1:
@@ -99,7 +104,7 @@ def products(st, target: opt.Target):
         n_isomer = st.Nisomer[(Z, A)]
         states = [(-1, 0)] if n_isomer == -1 else [(i, i) for i in range(n_isomer + 1)]
         for is_, I in states:
-            if (Z, A, I) == (target.Z, target.A, 0) or not np.any(st.Niso[(Z, A, is_)]):
+            if (I == 0 and (Z, A) in material) or not np.any(st.Niso[(Z, A, is_)]):
                 continue
             yield (Z, A, is_), I
 
@@ -124,7 +129,9 @@ def product_rows(st, spec: opt.RunSpec, s: Settings, inputs: dict) -> tuple[list
     """
     rows, no_mass = [], set()
     i_eoc = opt.eoc_index(st)
-    for key, I in products(st, spec.target):
+    t = spec.target
+    isotopes = frozenset(opt.natural_masses(s.path, t.Z)) if t.natural else frozenset()
+    for key, I in products(st, t, isotopes):
         Z, A, _ = key
         M = _molar_mass(s.path, Z, A)
         if M is None:
@@ -158,7 +165,7 @@ def sweep_one(spec: opt.RunSpec, s: Settings) -> tuple[dict, list[dict], set]:
         inputs.update(Eback_MeV=float(st.Eback), Leff_cm=float(st.Leff), stopping=st.stopping_model)
         info.update(inputs, note=opt.stop_note(st))
     rows, no_mass = product_rows(st, spec, s, inputs)
-    info.update(from_cache=isinstance(st, run_cache.RunSnapshot), n_products=len(rows),
+    info.update(from_cache=getattr(st, "from_cache", False), n_products=len(rows),
                 isotopia_warnings=" | ".join(getattr(st, "run_warnings", [])))
     return info, rows, no_mass
 
@@ -167,14 +174,33 @@ def sweep_one(spec: opt.RunSpec, s: Settings) -> tuple[dict, list[dict], set]:
 # Building the sweep
 # ----------------------------------------------------------------------------
 
+def _target_filter(names: list[str]) -> set[tuple[int, int]]:
+    """--targets names -> {(Z, A)}, with A = 0 for a natural element ('Mo_nat')."""
+    out = set()
+    for name in names:
+        if name.endswith("_nat"):
+            symbols = [x.strip().lower() for x in opt.NUC]
+            out.add((symbols.index(name[:-4].lower()) + 1, 0))
+        else:
+            out.add(opt.parse_nuclide(name)[:2])
+    return out
+
+
 def build_sweep(args, path: str, crosspath: str, warnings: list[str]) -> list[opt.RunSpec]:
-    """Every (projectile, library target, energy) run, as opt.RunSpec with di = None."""
+    """Every (projectile, target, energy) run, as opt.RunSpec with di = None.
+
+    Targets: every ground-state isotope in the library (opt.library_targets) and,
+    unless --no-natural, every natural element whose isotopes are all in the library
+    (opt.natural_targets).
+    """
     grid = opt.energy_grid(args.emin, args.emax, args.de)
-    only = {opt.parse_nuclide(n)[:2] for n in args.targets} if args.targets else None
+    only = _target_filter(args.targets) if args.targets else None
     specs: list[opt.RunSpec] = []
     for p in dict.fromkeys(args.projectile):
         k0 = PARSYM.index(p)
         targets = opt.library_targets(k0, path, crosspath, args.include_radioactive, warnings)
+        if not args.no_natural:
+            targets += opt.natural_targets(k0, path, crosspath, warnings)
         if only is not None:
             targets = [t for t in targets if (t.Z, t.A) in only]
         s, _ = opt.build_specs(None, k0, targets, grid, args, set(), warnings)
@@ -192,16 +218,17 @@ def estimate(specs: list[opt.RunSpec], s: Settings, n: int, seed: int, jobs: int
              cache_on: bool) -> str:
     """Time a sample of runs afresh and project the whole sweep.
 
-    The sample is stratified by projectile (at least one run each), because run
-    times differ by projectile. Each sampled run is timed in this process, without
+    The sample is stratified by projectile and by isotope or natural target (at
+    least one run each), because run times differ: a natural run computes every
+    isotope of the element. Each sampled run is timed in this process, without
     the cache, together with building its product rows; the saved snapshot and the
     gzipped table rows are measured too. Runs already in the cache are not counted
     as work left. Wall time with --jobs J assumes J free CPU cores (time / J).
     """
     rng = random.Random(seed)
-    by_k0: dict[int, list[opt.RunSpec]] = {}
-    for spec in specs:
-        by_k0.setdefault(spec.k0, []).append(spec)
+    by_k0: dict[tuple[int, bool], list[opt.RunSpec]] = {}
+    for spec in specs:                                   # natural runs take several times longer
+        by_k0.setdefault((spec.k0, spec.target.natural), []).append(spec)
     todo = {k0: sum(1 for sp in group if not (cache_on and _in_cache(sp))) for k0, group in by_k0.items()}
     lines, cpu_total, disk_cache, disk_table, rows_total = [], 0.0, 0.0, 0.0, 0.0
     for k0, group in sorted(by_k0.items()):
@@ -231,7 +258,8 @@ def estimate(specs: list[opt.RunSpec], s: Settings, n: int, seed: int, jobs: int
         disk_cache += (float(np.mean(cache_b)) if cache_b else 0.0) * todo[k0]
         disk_table += (float(np.mean(table_b)) if table_b else 0.0) * len(group)
         rows_total += (float(np.mean(nrows)) if nrows else 0.0) * len(group)
-        lines.append(f"  {PARSYM[k0]}: {len(group):7d} runs ({todo[k0]} not cached), sampled {k}: "
+        label = f"{PARSYM[k0[0]]}{' natural' if k0[1] else ''}"
+        lines.append(f"  {label:9s} {len(group):7d} runs ({todo[k0]} not cached), sampled {k}: "
                      f"mean {mean:.2f} s, median {np.median(times):.2f} s, max {max(times):.2f} s, "
                      f"{np.mean(nrows) if nrows else 0:.0f} products/run, {errors} failed")
     return "\n".join([
@@ -277,6 +305,15 @@ Assumptions and limitations
   charged particles and per g h of target for n and g (not comparable across
   those groups). Activities are ISOTOPIA's A = lam N [Bq] (kinetics.activities);
   half_life_s = ln 2 / lam, blank for stable nuclides or missing decay data.
+- Natural targets (X_nat, natural_* files): one ISOTOPIA 'mass 0' run, which runs
+  every isotope of files/abundance/zZZZ with one shared material (atom density from
+  the abundance-weighted molar mass, so all isotopes see the same Eback and number
+  of atoms) and weights the results by abundance (natural.f90). Elements with an
+  isotope missing from the library are skipped; single-isotope elements are the
+  isotope rows. The element's own isotopes are not listed as products.
+- Enriched targets use the natural element's mass density with the isotope's mass
+  number (isotopia_py default), so their atoms per cm3 differ from natural by
+  M_nat / A (about +-4% for Mo).
 - Masses and activities are of each product alone: isotopic and chemical purity
   are not reported, and the exclusion list of the single-DI search is not applied.
 - Charged particles: the thickness is passed to ISOTOPIA, which solves Eback with
@@ -316,6 +353,48 @@ def _warning_groups(run_rows: list[dict]) -> list[str]:
             sorted(counts.items(), key=lambda x: -x[1])]
 
 
+class _Tables:
+    """One set of output tables (isotope targets, or natural targets with prefix
+    'natural_'): the full table is streamed to disk, the best row per (DI,
+    projectile, target) is kept in memory, and the rest is written by write()."""
+
+    def __init__(self, outdir: Path, prefix: str, col: str):
+        self.outdir, self.prefix, self.col = outdir, prefix, col
+        # kept open across runs (rows are streamed); closed by close() in main's finally block
+        self.fh = gzip.open(outdir / f"{prefix}full_table.csv.gz", "wt", newline="", encoding="utf-8")  # noqa: SIM115
+        self.writer = csv.DictWriter(self.fh, fieldnames=FULL_FIELDS)
+        self.writer.writeheader()
+        self.best: dict[tuple[str, str, str], dict] = {}
+        self.runs: list[dict] = []
+        self.n_rows = 0
+
+    def add(self, info: dict, rows: list[dict]) -> None:
+        self.runs.append(info)
+        self.n_rows += len(rows)
+        for r in rows:
+            self.writer.writerow({f: opt._fmt(r.get(f)) for f in FULL_FIELDS})
+            v, k = r[self.col], (r["product"], r["projectile"], r["target"])
+            if v is not None and v > 0 and (k not in self.best or v > self.best[k][self.col]):
+                self.best[k] = r
+
+    def close(self) -> None:
+        self.fh.close()
+
+    def write(self) -> str:
+        """Write best_per_route, best_per_di and runs; return a summary line."""
+        routes = sorted(self.best.values(),
+                        key=lambda r: (r["Z"], r["A"], r["state"], -r[self.col]))
+        best_di: dict[str, dict] = {}
+        for r in routes:                                 # sorted best first within each DI
+            best_di.setdefault(r["product"], r)
+        _write_csv(self.outdir / f"{self.prefix}best_per_route.csv", BEST_FIELDS, routes)
+        _write_csv(self.outdir / f"{self.prefix}best_per_di.csv", BEST_FIELDS, best_di.values())
+        _write_csv(self.outdir / f"{self.prefix}runs.csv", RUNS_FIELDS, self.runs)
+        kind = "Natural targets" if self.prefix else "Isotope targets"
+        return (f"{kind}: {len(self.runs)} runs, {self.n_rows} product rows, {len(best_di)} DIs, "
+                f"{len(routes)} routes ({self.prefix}*.csv)")
+
+
 # ----------------------------------------------------------------------------
 # Command line
 # ----------------------------------------------------------------------------
@@ -325,7 +404,7 @@ def parse_args(argv=None):
     ap.add_argument("-p", "--projectile", nargs="+", choices=PARSYM, default=list(PARSYM),
                     help="projectile(s) (default all: g n p d t h a)")
     ap.add_argument("--targets", nargs="+", default=None, metavar="NAME",
-                    help="only these library targets, e.g. Mo100 Cu65 (default all)")
+                    help="only these targets, e.g. Mo100 Cu65 Mo_nat (default all)")
     ap.add_argument("--emin", type=float, default=1.0, help="lowest beam energy [MeV] (default 1)")
     ap.add_argument("--emax", type=float, default=200.0, help="highest beam energy [MeV] (default 200)")
     ap.add_argument("--de", type=float, required=True, help="energy step [MeV]")
@@ -342,6 +421,8 @@ def parse_args(argv=None):
                     help="output directory (default runs/sweep_all_di)")
     ap.add_argument("--cache", default=str(ROOT / "runs" / "cache"), help="run cache (default runs/cache)")
     ap.add_argument("--no-cache", action="store_true", help="run every case afresh and save nothing")
+    ap.add_argument("--no-natural", action="store_true",
+                    help="skip natural-abundance targets (no natural_* output)")
     ap.add_argument("--estimate", type=int, default=None, metavar="N",
                     help="only time N sampled runs and project the full sweep's time and disk use")
     ap.add_argument("--seed", type=int, default=0, help="random seed of the --estimate sample")
@@ -368,55 +449,39 @@ def main(argv=None) -> int:
         print(text)
         return 0
 
-    # Run every case (cache hits are read back), streaming products to the full table
+    # Run every case (cache hits are read back), streaming products to the full tables
     col = opt.METRICS[args.metric][0]
-    best_route: dict[tuple[str, str, str], dict] = {}
-    run_rows, no_mass = [], set()
-    n_rows, t0 = 0, time.perf_counter()
+    tables = {False: _Tables(outdir, "", col), True: _Tables(outdir, "natural_", col)}
+    no_mass, t0 = set(), time.perf_counter()
     step = max(1, len(specs) // 100)
     worker = functools.partial(sweep_one, s=s)
-    with gzip.open(outdir / "full_table.csv.gz", "wt", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=FULL_FIELDS)
-        w.writeheader()
-        pool = ProcessPoolExecutor(args.jobs) if args.jobs > 1 else None
+    pool = ProcessPoolExecutor(args.jobs) if args.jobs > 1 else None
+    try:
         results = pool.map(worker, specs, chunksize=4) if pool else map(worker, specs)
-        try:
-            for i, (info, rows, missing) in enumerate(results, 1):
-                run_rows.append(info)
-                no_mass |= missing
-                for r in rows:
-                    w.writerow({f: opt._fmt(r.get(f)) for f in FULL_FIELDS})
-                    v = r[col]
-                    k = (r["product"], r["projectile"], r["target"])
-                    if v is not None and v > 0 and (k not in best_route or v > best_route[k][col]):
-                        best_route[k] = r
-                n_rows += len(rows)
-                if i % step == 0 or i == len(specs):
-                    el = time.perf_counter() - t0
-                    print(f"{i}/{len(specs)} runs, {el:.0f} s, about {el / i * (len(specs) - i):.0f} s left",
-                          file=sys.stderr)
-        finally:
-            if pool:
-                pool.shutdown()
+        for i, (spec, (info, rows, missing)) in enumerate(zip(specs, results), 1):
+            tables[spec.target.natural].add(info, rows)
+            no_mass |= missing
+            if i % step == 0 or i == len(specs):
+                el = time.perf_counter() - t0
+                print(f"{i}/{len(specs)} runs, {el:.0f} s, about {el / i * (len(specs) - i):.0f} s left",
+                      file=sys.stderr)
+    finally:
+        for t in tables.values():
+            t.close()
+        if pool:
+            pool.shutdown()
     wall = time.perf_counter() - t0
-
-    # Best energy per (DI, projectile, target), and best route per DI
-    def order(r):
-        return (r["Z"], r["A"], r["state"])
-    routes = sorted(best_route.values(), key=lambda r: (order(r), -r[col]))
-    best_di: dict[str, dict] = {}
-    for r in routes:
-        if r["product"] not in best_di:                  # routes are sorted best first per DI
-            best_di[r["product"]] = r
-    _write_csv(outdir / "best_per_route.csv", BEST_FIELDS, routes)
-    _write_csv(outdir / "best_per_di.csv", BEST_FIELDS, best_di.values())
-    _write_csv(outdir / "runs.csv", RUNS_FIELDS, run_rows)
+    if args.no_natural:
+        (outdir / "natural_full_table.csv.gz").unlink(missing_ok=True)
+    counts = [t.write() for kind, t in tables.items() if not (kind and args.no_natural)]
 
     # Warnings: library limits, failed runs, missing data
+    run_rows = tables[False].runs + tables[True].runs
     errors = [r for r in run_rows if r["status"] == "error"]
     stops = [r for r in run_rows if r["note"].startswith(opt.BEAM_STOPS)]
     if errors:
-        warnings.append(f"{len(errors)} runs failed (status 'error' in runs.csv, with ISOTOPIA's message)")
+        warnings.append(f"{len(errors)} runs failed (status 'error' in runs.csv / natural_runs.csv, "
+                        "with ISOTOPIA's message)")
     if stops:
         warnings.append(f"{len(stops)} runs: beam stops in the target; only the depth reached is irradiated")
     bethe = sorted({(r["projectile"], r["target"]) for r in run_rows if r["stopping"] == "bethe"})
@@ -435,13 +500,14 @@ def main(argv=None) -> int:
     summary = [
         "Sweep of every projectile, library target and beam energy (all products as DIs)", "",
         (f"Projectiles: {' '.join(dict.fromkeys(args.projectile))}   targets: "
-         f"{' '.join(args.targets) if args.targets else 'all in the library'}   grid: {args.emin}-{args.emax} "
+         f"{' '.join(args.targets) if args.targets else 'all in the library'}"
+         f"{'' if args.no_natural else ' (isotopes and natural elements)'}   grid: {args.emin}-{args.emax} "
          f"MeV, step {args.de} MeV"),
         (f"thickness: {args.thickness} cm   Ibeam: {args.ibeam} mA   Tirrad: {args.tirrad}   "
          f"Tcool: {args.tcool}   best by: {opt.METRICS[args.metric][1]}"),
         f"Cache: {'off' if args.no_cache else args.cache}", "", ASSUMPTIONS,
         f"Runs: {len(run_rows)} ({hits} from the cache, {len(run_rows) - hits} computed, {len(errors)} failed)",
-        f"Product rows: {n_rows}   DIs produced: {len(best_di)}   routes: {len(routes)}",
+        *counts,
         f"Wall time: {_hms(wall)} with --jobs {args.jobs}", "", "Warnings",
         *[f"- {x}" for x in dict.fromkeys(warnings)]]
     (outdir / "summary.txt").write_text("\n".join(summary) + "\n", encoding="utf-8")

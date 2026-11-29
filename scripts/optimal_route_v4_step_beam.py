@@ -132,15 +132,23 @@ def listed(Z: int, A: int, is_: int, entries: set[Nuclide]) -> Nuclide | None:
 
 @dataclass(frozen=True)
 class Target:
-    """Ground-state target. in_window: the DI lies in ISOTOPIA's residual window for it."""
+    """Ground-state target; A = 0 is the natural element (ISOTOPIA 'mass 0').
+
+    in_window: the DI lies in ISOTOPIA's residual window for it (for a natural
+    element: for at least one of its isotopes).
+    """
     Z: int
     A: int
     stable: bool
     in_window: bool = True
 
     @property
+    def natural(self) -> bool:
+        return self.A == 0
+
+    @property
     def name(self) -> str:
-        return nuclide_name(self.Z, self.A, None)
+        return f"{nuc(self.Z).strip()}_nat" if self.natural else nuclide_name(self.Z, self.A, None)
 
 
 def natural_masses(path: str, Z: int) -> set[int]:
@@ -219,6 +227,55 @@ def candidate_targets(di: Nuclide, k0: int, path: str, crosspath: str,
             continue
         targets.append(Target(t.Z, t.A, t.stable, in_residual_window(t.Z, t.A, k0, di)))
     return targets
+
+
+def natural_targets(k0: int, path: str, crosspath: str, warnings: list[str]) -> list[Target]:
+    """Natural elements ('mass 0') the projectile's library can run.
+
+    ISOTOPIA runs every isotope listed in files/abundance/zZZZ and weights the results
+    by abundance (natural.f90, kinetics.activities), so every listed isotope needs a
+    library folder. Elements missing one are skipped with a warning. Elements with a
+    single natural isotope are skipped too: their natural run is that isotope's run.
+    """
+    targets, single, incomplete = [], [], []
+    for Z in range(1, len(NUC) + 1):
+        masses = sorted(natural_masses(path, Z))
+        if not masses:
+            continue
+        sym = nuc(Z).strip()
+        missing = [f"{sym}{A:03d}" for A in masses
+                   if not (Path(crosspath) / PARSYM[k0] / f"{sym}{A:03d}").is_dir()]
+        if missing:
+            incomplete.append(f"{sym} (no {', '.join(missing)})")
+        elif len(masses) == 1:
+            single.append(sym)
+        else:
+            targets.append(Target(Z, 0, True))
+    if incomplete:
+        warnings.append(f"{PARSYM[k0]}: natural targets skipped, isotopes missing from the library: "
+                        + "; ".join(incomplete))
+    if single:
+        warnings.append(f"{PARSYM[k0]}: natural targets of single-isotope elements are the isotope "
+                        f"targets themselves and are not run again: {', '.join(single)}")
+    return targets
+
+
+def natural_candidates(di: Nuclide, k0: int, path: str, crosspath: str,
+                       warnings: list[str]) -> list[Target]:
+    """natural_targets() labelled for one DI (in_window if any isotope's window holds it).
+
+    An element whose natural isotopes include the DI's ground state is skipped: the
+    DI is then part of the target material, not a product.
+    """
+    out = []
+    for t in natural_targets(k0, path, crosspath, warnings):
+        masses = natural_masses(path, t.Z)
+        if t.Z == di[0] and di[1] in masses and di[2] in (0, None):
+            warnings.append(f"{PARSYM[k0]}: target {t.name} skipped (the DI is one of its isotopes)")
+            continue
+        window = any(in_residual_window(t.Z, A, k0, di) for A in masses)
+        out.append(Target(t.Z, 0, True, window))
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -1107,6 +1164,12 @@ Assumptions and limitations
   Z = Zcomp+1 .. Zcomp-10 and A = Acomp .. Acomp-20 (reacinitial.f90), so targets
   whose window misses the DI give zero by construction; they are run to fill the
   cache, listed as 'outside_window' and never ranked.
+- --natural adds natural-element targets (e.g. Mo_nat): one ISOTOPIA 'mass 0' run,
+  which runs every isotope of files/abundance/zZZZ with one shared material (the
+  abundance-weighted molar mass sets the atom density, so all isotopes see the
+  same Eback and target atoms) and weights the results by abundance (natural.f90).
+  Elements with an isotope missing from the library, or with a single isotope,
+  are skipped (listed under Warnings).
 - Runs are memoized (isotopia_py.run_cache): a run is reused when its input
   lines, data folders and isotopia_py source are unchanged. The cache does not
   notice edits to the data files themselves; delete it after updating them.
@@ -1274,6 +1337,8 @@ def parse_args(argv=None):
     ap.add_argument("--cache", default=str(ROOT / "runs" / "cache"),
                     help="folder of saved ISOTOPIA runs, reused for any DI (default runs/cache)")
     ap.add_argument("--no-cache", action="store_true", help="run every case afresh and save nothing")
+    ap.add_argument("--natural", action="store_true",
+                    help="also rank natural-abundance targets (ISOTOPIA 'mass 0' runs, cached), e.g. Mo_nat")
     args = ap.parse_args(argv)
     if not 0 < args.emin < args.emax <= 200.0:
         ap.error("need 0 < emin < emax <= 200 MeV (library upper limit)")
@@ -1281,6 +1346,8 @@ def parse_args(argv=None):
         ap.error("--de and --thickness must be positive")
     if args.steps is not None and (args.steps < 1 or args.metric == "rate"):
         ap.error("--steps needs N >= 1 and --metric eoc or eoi")
+    if args.steps is not None and args.natural:
+        ap.error("--natural is not available with --steps (the step search reads one isotope's rates)")
     return args
 
 
@@ -1319,6 +1386,8 @@ def main(argv=None) -> int:
         k0 = PARSYM.index(p)
         targets = candidate_targets(di, k0, paths.path, paths.crosspath,
                                     args.include_radioactive, warnings)
+        if args.natural:
+            targets += natural_candidates(di, k0, paths.path, paths.crosspath, warnings)
         outside = [t.name for t in targets if not t.in_window]
         if outside and args.steps is None:
             warnings.append(f"{p}: {len(outside)} of {len(targets)} targets cannot produce the DI in ISOTOPIA "

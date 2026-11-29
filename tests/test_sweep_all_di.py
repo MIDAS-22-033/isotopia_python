@@ -114,3 +114,46 @@ def test_estimate_reports_counts(tmp_path):
                          LINES[:-1] + [f"Ebeam {e:.6f}"], cache_dir=str(tmp_path)) for e in (15.0, 25.0)]
     text = sweep.estimate(specs, s, 1, 0, 4, True)
     assert "Runs: 2 in total, 2 still to compute" in text and "with --jobs 4" in text
+
+
+# ---------------------------------------------------------------- natural-abundance output
+
+def test_target_filter_accepts_natural_names():
+    assert sweep._target_filter(["Mo100", "Mo_nat", "cu_nat"]) == {(42, 100), (42, 0), (29, 0)}
+
+
+def _have_natural_mo():
+    return all((LIBS / "p" / f"Mo{A:03d}").is_dir() for A in (92, 94, 95, 96, 97, 98, 100))
+
+
+@needs_lib
+def test_natural_tables(tmp_path):
+    """Natural targets go to the natural_* tables, never into the isotope tables; their
+    own isotopes are not products; a rerun reads the natural run from the cache."""
+    if not _have_natural_mo():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    args = ["-p", "p", "--targets", "Mo100", "Mo_nat", "--emin", "20", "--emax", "25", "--de", "10",
+            "--cache", str(tmp_path / "cache")]
+    assert sweep.main(args + ["--out", str(tmp_path / "a")]) == 0
+    out = tmp_path / "a"
+    iso = _read_csv(out / "best_per_route.csv")
+    nat = _read_csv(out / "natural_best_per_route.csv")
+    assert {r["target"] for r in iso} == {"Mo100"} and {r["target"] for r in nat} == {"Mo_nat"}
+    natural_mo = {f"Mo{A}_g" for A in (92, 94, 95, 96, 97, 98, 100)}
+    with gzip.open(out / "natural_full_table.csv.gz", "rt") as fh:
+        assert not natural_mo & {r["product"] for r in csv.DictReader(fh)}
+    assert "Tc99_m1" in {r["product"] for r in _read_csv(out / "natural_best_per_di.csv")}
+    assert "Natural targets: 1 runs" in (out / "summary.txt").read_text()
+    assert sweep.main(args + ["--out", str(tmp_path / "b")]) == 0
+    assert [r["from_cache"] for r in _read_csv(tmp_path / "b" / "natural_runs.csv")] == ["True"]
+    assert (out / "natural_best_per_route.csv").read_text() == \
+        (tmp_path / "b" / "natural_best_per_route.csv").read_text()
+
+
+@needs_lib
+def test_no_natural_flag(tmp_path):
+    args = ["-p", "p", "--targets", "Mo100", "--emin", "20", "--emax", "25", "--de", "10",
+            "--no-cache", "--no-natural", "--out", str(tmp_path)]
+    assert sweep.main(args) == 0
+    assert not list(tmp_path.glob("natural_*"))
+    assert "Natural targets: " not in (tmp_path / "summary.txt").read_text()   # no count line

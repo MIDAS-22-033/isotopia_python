@@ -561,3 +561,119 @@ def test_isotopia_warnings_parser():
     assert run_cache.isotopia_warnings(text) == [
         "ISOTOPIA-warning: missing cross sections for 2 nuclide(s): Nb97 stable Zr95 5.5e+06 s",
         "ISOTOPIA-warning: no SRIM stopping table"]
+
+
+# ---------------------------------------------------------------- natural-abundance targets
+
+def _abundance_files(tmp_path, entries):
+    ab = tmp_path / "code" / "files" / "abundance"
+    ab.mkdir(parents=True, exist_ok=True)
+    for Z, masses in entries.items():
+        (ab / f"z{Z:03d}").write_text("".join(f"{Z:4d}{A:4d}{50.0:11.6f}\n" for A in masses))
+    return str(tmp_path / "code")
+
+
+def test_natural_targets_need_every_isotope(tmp_path):
+    """A natural element is run only if every isotope of its abundance file has a library
+    folder; single-isotope elements are not repeated as natural targets."""
+    code = _abundance_files(tmp_path, {42: (98, 100), 29: (63, 65), 79: (197,)})
+    lib = tmp_path / "libs" / "p"
+    for name in ("Mo098", "Mo100", "Cu063", "Au197"):
+        (lib / name).mkdir(parents=True)
+    warnings: list[str] = []
+    targets = opt.natural_targets(2, code, str(tmp_path / "libs"), warnings)
+    assert [t.name for t in targets] == ["Mo_nat"] and targets[0].natural and targets[0].A == 0
+    assert any("Cu (no Cu065)" in w for w in warnings)
+    assert any("single-isotope" in w and "Au" in w for w in warnings)
+
+
+def test_natural_candidates_window_and_di_in_target(tmp_path):
+    code = _abundance_files(tmp_path, {42: (98, 100)})
+    for name in ("Mo098", "Mo100"):
+        (tmp_path / "libs" / "p" / name).mkdir(parents=True)
+    libs = str(tmp_path / "libs")
+    (t,) = opt.natural_candidates((43, 99, 1), 2, code, libs, [])
+    assert t.name == "Mo_nat" and t.in_window                 # Mo100(p,2n)Tc99m
+    (t,) = opt.natural_candidates((26, 55, 0), 2, code, libs, [])
+    assert not t.in_window                                    # Fe-55 is outside both windows
+    warnings: list[str] = []
+    assert opt.natural_candidates((42, 98, 0), 2, code, libs, warnings) == []
+    assert any("DI is one of its isotopes" in w for w in warnings)
+    assert opt.natural_candidates((42, 99, 0), 2, code, libs, [])   # Mo-99 is not in natural Mo
+
+
+def test_natural_not_with_steps():
+    with pytest.raises(SystemExit):
+        opt.parse_args(["Tc99_m1", "-p", "p", "--de", "5", "--steps", "2", "--natural"])
+
+
+def _run_in(folder: Path, lines: list[str]):
+    """isotopia_py.run with its own output folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return run(lines, out=io.StringIO(), outdir=str(folder))
+
+
+NAT_MO = ["projectile p", "element Mo", "mass 0", "Ibeam 1", "Tirrad 1 d", "Tcool 1 d",
+          "thickness 0.05", "Ebeam 20.000000"]
+
+
+def _needs_mo_isotopes():
+    libs = Path(os.environ.get("ISOTOPIA_LIBS", ROOT.parent / "isotopia.libs")) / "p"
+    return not all((libs / f"Mo{A:03d}").is_dir() for A in (92, 94, 95, 96, 97, 98, 100))
+
+
+@needs_lib
+def test_natural_snapshot_holds_isotopia_natural_totals(tmp_path):
+    """The cache keeps ISOTOPIA's natural totals (Nisonat, activitynat, reaction_ratenat,
+    N_0_nat) under the usual names, fresh and from the cache alike."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    st = _run_in(tmp_path / "run", NAT_MO)
+    fresh = run_cache.cached_run(NAT_MO, tmp_path / "cache")
+    hit = run_cache.cached_run(NAT_MO, tmp_path / "cache")
+    assert (fresh.natural, fresh.from_cache, hit.from_cache) == (True, False, True)
+    keys = [k for k, v in st.Ynatexist.items() if v]
+    for snap in (fresh, hit):
+        assert snap.N_0 == st.N_0_nat
+        assert all(np.array_equal(snap.Niso[k], st.Nisonat[k]) for k in keys)
+        assert all(np.array_equal(snap.activity[k], st.activitynat[k]) for k in keys)
+        assert all(snap.reaction_rate[k] == st.reaction_ratenat[k] for k in keys)
+
+
+@needs_lib
+def test_natural_run_is_abundance_weighted_sum_of_matched_isotope_runs(tmp_path):
+    """Physics check of ISOTOPIA's natural model (natural.f90, kinetics.activities):
+    the natural result equals the sum over isotopes of abundance x single-isotope run,
+    when each isotope run sees the natural material (density rho_nat A / M_avg, so the
+    same atoms per cm3, Eback and target atoms). Agreement is float32 rounding."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    nat = _run_in(tmp_path / "nat", NAT_MO)
+    rho, M_avg = float(nat.rho_target), float(nat.molar_mass())
+    abun = {int(nat.isotope[k]): nat.abun[k] for k in range(1, nat.isonum + 1)}
+    iso = {A: _run_in(tmp_path / f"m{A}", [x for x in NAT_MO if x != "mass 0"]
+                      + [f"mass {A}", f"rho {rho * A / M_avg!r}"]) for A in abun}
+    assert {round(float(s.Eback), 5) for s in iso.values()} == {round(float(nat.Eback), 5)}
+    for key, exists in nat.Ynatexist.items():
+        if not exists or not np.any(nat.Nisonat[key]):
+            continue
+        total = np.zeros_like(nat.Nisonat[key])
+        for A, ab in abun.items():                      # same order as kinetics.activities
+            total[1:] += ab * iso[A].Niso[key][1:]
+        assert np.allclose(total, nat.Nisonat[key], rtol=1e-5, atol=0), key
+
+
+@needs_lib
+def test_natural_route_row(tmp_path):
+    """run_one on Mo_nat reads the natural totals: m_EOC from Nisonat of Tc-99m."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    paths = _paths()
+    M = opt.molar_mass(paths.path, 43, 99)
+    row = opt.run_one(opt.RunSpec((43, 99, 1), 2, opt.Target(42, 0, True), 20.0, None, list(NAT_MO),
+                                  molar_mass=M, cache_dir=str(tmp_path)))
+    st = _run_in(tmp_path / "run", NAT_MO)
+    assert row["status"] == "ok" and row["target"] == "Mo_nat"
+    g_per_atom = M / float(opt.AVOGADRO)                      # as in opt.mass_outputs
+    assert row["m_EOC_g"] == float(st.Nisonat[(43, 99, 1)][opt.eoc_index(st)]) * g_per_atom
+    assert row["Eback_MeV"] == float(st.Eback)

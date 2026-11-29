@@ -16,6 +16,14 @@ Cache key (SHA-256) of:
 Not in the key: the contents of the data files. After updating isotopia.libs or
 files/, delete the cache folder.
 
+Natural targets ('mass 0'): ISOTOPIA runs every isotope of the abundance file and
+keeps the abundance-weighted totals in separate fields (Nisonat, activitynat,
+reaction_ratenat, N_0_nat; kinetics.activities, natural.f90), while Niso and its
+companions hold only the last isotope. The snapshot of a natural run therefore
+stores the natural totals under the usual names (Niso, activity, reaction_rate,
+N_0), and ``cached_run`` returns a snapshot for natural runs even on a cache miss,
+so callers read natural and single-isotope runs the same way.
+
 A run that fails with IsotopiaError is cached as its message, because the same
 input fails the same way. Other errors (OSError, ValueError) are not cached.
 
@@ -40,7 +48,7 @@ from .inputdeck import data_directories
 from .run import run
 from .state import Defaulted, IsotopiaError, State, TimeArrays
 
-CACHE_FORMAT = 2  # 2: activity, lam and ISOTOPIA warnings added
+CACHE_FORMAT = 3  # 2: activity, lam, warnings; 3: natural-target totals
 
 # Scalar State attributes kept in a snapshot (units as in State: MeV, cm, mA, g, s, atoms)
 _SCALARS = ("k0", "Eback", "Leff", "Ibeam", "M_target", "N_0", "Tir", "Tco", "Ntime")
@@ -63,10 +71,14 @@ class RunSnapshot:
     Tir, Tco [s], Ntime, Tgrid [s], stopping_model, beam_stops, Niso [atoms over
     time], activity [Bq over time, lam * N from kinetics.activities], lam [s^-1],
     reaction_rate [s^-1 per target atom], rpexist, rtyp, Nisomer, run_warnings
-    (the run's ISOTOPIA-warning messages, see isotopia_warnings).
+    (the run's ISOTOPIA-warning messages, see isotopia_warnings), natural (True for
+    a natural target: Niso, activity, reaction_rate and N_0 are then ISOTOPIA's
+    abundance-weighted totals), from_cache (read from a cache file).
     """
 
-    def __init__(self, arrays: dict[str, np.ndarray]):
+    def __init__(self, arrays: dict[str, np.ndarray], from_cache: bool = True):
+        self.from_cache = from_cache
+        self.natural = bool(arrays["natural"])
         for name in _SCALARS:
             setattr(self, name, arrays[name][()])  # [()] keeps the numpy scalar type
         self.Tgrid = arrays["Tgrid"]
@@ -112,16 +124,33 @@ def _split(d: dict, width: int, dtype) -> tuple[np.ndarray, np.ndarray]:
     return keys, np.array(list(d.values()), dtype=dtype)
 
 
+def is_natural(st: State) -> bool:
+    """True for a natural target with more than one isotope (natural.f90 loop ran)."""
+    return bool(getattr(st, "flagnatural", False)) and st.isonum > 1
+
+
 def snapshot_arrays(st: State) -> dict[str, np.ndarray]:
-    """The arrays saved for one run (see RunSnapshot for what each holds)."""
+    """The arrays saved for one run (see RunSnapshot for what each holds).
+
+    For a natural target the abundance-weighted totals replace the last isotope's
+    values: Niso <- Nisonat, activity <- activitynat, reaction_rate <-
+    reaction_ratenat, N_0 <- N_0_nat (kinetics.activities and _equations).
+    """
+    natural = is_natural(st)
     out = {name: np.asarray(getattr(st, name)) for name in _SCALARS}
+    out["natural"] = np.asarray(natural)
     out["Tgrid"] = np.asarray(st.Tgrid)
     out["stopping_model"] = np.asarray(getattr(st, "stopping_model", ""))
     out["beam_stops"] = np.asarray(bool(getattr(st, "beam_stops", False)))
-    out["niso_keys"], out["niso"] = _split_time(st.Niso)
-    out["act_keys"], out["act"] = _split_time(st.activity)
+    if natural:
+        out["N_0"] = np.asarray(st.N_0_nat)
+    out["niso_keys"], out["niso"] = _split_time(st.Nisonat if natural else st.Niso)
+    out["act_keys"], out["act"] = _split_time(
+        st.activitynat if natural else st.activity
+    )
     out["lam_keys"], out["lam"] = _split(st.lam, 3, np.float32)
-    out["rr_keys"], out["rr"] = _split(st.reaction_rate, 3, np.float32)
+    rates = st.reaction_ratenat if natural else st.reaction_rate
+    out["rr_keys"], out["rr"] = _split(rates, 3, np.float32)
     out["rp_keys"], out["rp"] = _split(st.rpexist, 3, bool)
     out["rtyp_keys"], out["rtyp"] = _split(st.rtyp, 3, np.int64)
     out["niso_za"], out["nisomer"] = _split(st.Nisomer, 2, np.int64)
@@ -217,7 +246,8 @@ def cached_run(
     Returns
     -------
     State or RunSnapshot
-        The fresh State on a cache miss, else the snapshot; both carry the
+        The snapshot on a cache hit (from_cache True) and for every natural
+        target; the fresh State on a single-isotope cache miss. Both carry the
         attributes listed in RunSnapshot.
 
     Raises
@@ -226,7 +256,7 @@ def cached_run(
         If the run fails, fresh or as recorded in the cache.
     """
     if cache_dir is None:
-        return _fresh(lines)
+        return _usable(_fresh(lines))
     path = Path(cache_dir) / (key := cache_key(lines))[:2] / f"{key}.npz"
     arrays = _read(path) if path.exists() else None
     if arrays is not None:
@@ -238,8 +268,14 @@ def cached_run(
     except IsotopiaError as exc:
         _write(path, {"error": np.asarray(str(exc))})
         raise
-    _write(path, snapshot_arrays(st))
-    return st
+    arrays = snapshot_arrays(st)
+    _write(path, arrays)
+    return RunSnapshot(arrays, from_cache=False) if arrays["natural"] else st
+
+
+def _usable(st: State) -> State | RunSnapshot:
+    """A fresh run as callers read it: natural targets as their snapshot."""
+    return RunSnapshot(snapshot_arrays(st), from_cache=False) if is_natural(st) else st
 
 
 def _fresh(lines: list[str]) -> State:
