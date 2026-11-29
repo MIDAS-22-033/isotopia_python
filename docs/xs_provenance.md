@@ -1,9 +1,17 @@
 # Cross-section data sources behind a result (`xs_provenance.py`)
 
-Extension 6 (Abby). Not in the Fortran. This labels, for one route and one desired
-isotope (DI), which kind of cross-section data the result rests on. It gives **no
-uncertainty value**. Anyone reading a result can see whether it comes from evaluated
-measurements or from a model calculation.
+Extension 6 (Abby). Not in the Fortran. This is the standard output of Extension 6. It
+labels, for one route and one desired isotope (DI), which kind of cross-section data the
+result rests on. It gives **no uncertainty value**. Anyone reading a result can see
+whether it comes from evaluated measurements or from a model calculation.
+
+**Why labels and not numbers.** A numerical propagation was implemented first (sandwich
+rule plus sensitivities, still in the git history, e.g. commit `653a6d8`). It was removed because most
+channels are TENDL-only. TENDL files carry no uncertainty, and the published
+charged-particle model uncertainty is not documented per channel. Any number for those
+channels would have to be chosen by us. The IAEA files do give an uncertainty, but using
+it for some channels and none for others would make routes look more different than the
+data support.
 
 ## Quick start
 
@@ -37,8 +45,8 @@ labels say where the data come from. They do not say how far any cross section m
 ## How the shares are computed
 
 1. **Channels.** The chosen solver lists every channel whose product is the DI or can decay or
-   react into it. That is the same list `xs_uncertainty.py` uses (port, matrix, or matrix
-   with double hitting).
+   react into it: `"port"` (the port's analytic equations), `"matrix"` (Nate's matrix
+   solver) or `"hits"` (the matrix solver with double hitting, needs a `daughters.Window`).
 2. **One channel.** The rate is a sum over the energy grid, R = scale · Σ w_k σ_k
    (manual Eq. 4.20; Eq. 4.11 for neutrons and photons). Each term is credited to the source
    of its energy point. The output is the share of the channel's rate per source, over the
@@ -77,7 +85,7 @@ from the library files too, so they keep passing after an update.
   on ISOTOPIA writing dxs = 0 for its TENDL extension (manual Section 5.3 example file).
 - Only residual-production cross sections are labelled. The burnup (non-elastic) cross
   section and decay data are not.
-- Natural-element targets are not supported yet (same limit as `xs_uncertainty.py`).
+- Natural-element targets are not supported yet.
 - Weights are a linear measure. They describe how much the DI depends on each channel near
   the computed result, not what happens for large changes.
 - The output always ends with the note: *The DI yield depends directly on these cross
@@ -86,12 +94,13 @@ from the library files too, so they keep passing after an update.
 
 ## Files
 
-- `isotopia_py/xs_provenance.py`: new module.
-- `isotopia_py/xs_uncertainty.py`: the per-point tagging, solver choice and finite
-  differences were moved into the shared functions `source_tags`, `make_solver`,
-  `sensitivities` and `route_name`. Results are unchanged (all 14 existing tests pass,
-  and the example still gives 4.55%).
-- `tests/test_xs_provenance.py`: 15 tests.
-- `scripts/xs_provenance_example.py`: the example.
+- `isotopia_py/xs_provenance.py`: the module (self-contained).
+- `tests/test_xs_provenance.py`: 18 tests (made-up files for the rules; p + Mo-100 on the
+  real library, with expectations read from the library files).
+- `scripts/xs_provenance_example.py`: p + Mo-100 → Tc-99m at two energy windows.
+- `scripts/survey_xs_sources.py`: CSV of which library files are IAEA evaluations, and over
+  which energies.
 
-No module outside Extension 6 was edited.
+No module outside Extension 6 was edited. The module reads, without changing them,
+`daughters.rate_grid`, `check_rate_grid`, `hit_reactions`, `_residual_files` (Nate),
+`irradiation`, `matrix`, `kinetics` and `decaylib`.

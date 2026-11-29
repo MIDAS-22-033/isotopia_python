@@ -1,12 +1,12 @@
-"""Survey isotopia.libs: which residual-production files carry their own uncertainty?
+"""Survey isotopia.libs: which residual-production files are IAEA evaluations, and where?
 
 For every residual file (<projectile>/<target>/<lib>/tables/residual/*) this prints one
 CSV row: projectile, target, product, the header's 'library:' line, whether the file has a
 dxs column, and the energy range [MeV] where dxs > 0 (the IAEA evaluated range). Files
-without dxs are model-only (TENDL) and get the TENDL default in xs_uncertainty.py.
+without a dxs column are TENDL. The same rule labels data sources in xs_provenance.py.
 
 Usage:
-    python scripts/survey_xs_uncertainty.py [--projectile p] [--target Mo100] > survey.csv
+    python scripts/survey_xs_sources.py [--projectile p] [--target Mo100] > survey.csv
 
 The library path comes from ISOTOPIA_LIBS (or isotopia.libs next to the repository).
 Reading all ~800 000 files takes a while; use --projectile/--target to limit it.
@@ -21,7 +21,7 @@ from pathlib import Path
 
 # Run from the repository root without installing the package
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from isotopia_py.xs_uncertainty import read_xs_file  # noqa: E402
+from isotopia_py.xs_provenance import read_xs_file
 
 
 def main() -> None:

@@ -1,40 +1,77 @@
 """Tests for xs_provenance.py (data-source labels, no uncertainty values).
 
-The first group uses small made-up library files, so every expected share follows from
+The first groups use small made-up library files, so every expected share follows from
 the tagging rule by hand. The last group runs p + Mo100 on the real library and derives
 its expectations from the library files themselves, so it keeps passing when the
-library is updated (skipped without the library).
+library is updated (skipped without the library, like tests/test_samples.py).
 """
 from __future__ import annotations
 
 import tempfile
+from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_xs_uncertainty import (
-    KEY,
-    LIBS,
-    LinearSolver,
-    fake_state,
-    lib,
-    needs_library,
-    write_xs,
-)
 
-from isotopia_py import xs_uncertainty as xu
-from isotopia_py.xs_provenance import (
-    DESCRIPTION,
-    RERUN_NOTE,
-    ChannelSource,
-    Provenance,
-    channel_source,
-    compare_provenance,
-    data_provenance,
-    report_provenance,
-)
+from isotopia_py import xs_provenance as xp
+from isotopia_py.daughters import RateGrid, Window
+from isotopia_py.inputdeck import data_directories
 
-PARENT = (42, 99, -1)
+KEY = (43, 99, 1)            # Tc99m as ISOTOPIA keys it
+PARENT = (42, 99, -1)        # Mo99 (total)
+
+
+# ------------------------------------------------------------------------------------
+# Helpers: a fake port State, fake library files and a solver with known answers
+# ------------------------------------------------------------------------------------
+
+def write_xs(path: Path, E, xs, dxs=None, library="iaea.2024 + TENDL-2023"):
+    """A YANDF-like table with 2 (TENDL) or 3 (IAEA) columns."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(f"# header:\n#   library: {library}\n# datablock:\n")
+        for i, e in enumerate(E):
+            row = f"{e:.6E} {xs[i]:.6E}" + (f" {dxs[i]:.6E}" if dxs is not None else "")
+            fh.write(row + "\n")
+
+
+def fake_state(tmp_path: Path, E_grid, w):
+    """Just the State fields xs_provenance reads, and a grid with R = sum(w * sigma).
+
+    scale = 1e27 cancels the mb -> cm^2 factor.
+    """
+    (tmp_path / "residual").mkdir(exist_ok=True)
+    st = SimpleNamespace(xsfile={}, k0=2, nuclide="Mo100", libname="test",
+                         xspath=str(tmp_path) + "/", targetnuclide="Mo100", Ztarget=42,
+                         Atarget=100, Ebeam=0.0, Eback=0.0, reaction_rate=defaultdict(float))
+    return st, RateGrid(np.asarray(E_grid, float), np.asarray(w, float), 1e27)
+
+
+def lib(tmp_path, key):
+    """Path of the library file the code will look for, for product key (Z, A, is)."""
+    z, a, i = key
+    ZA = f"{z:03d}{a:03d}" + {0: "g", 1: "m", 2: "n"}.get(i, "")
+    return tmp_path / "residual" / f"p-Mo100-rp{ZA}.test"
+
+
+class LinearSolver:
+    """N(t) = sum_c coef_c(t) * R_c: known sensitivities s_c = coef_c R_c / N."""
+
+    def __init__(self, st, coefs: dict, rates: dict):
+        self.specs = {xp.target_channel(st, k): k for k in rates}
+        self.coefs, self.rates = coefs, rates
+        self.times, self.eoi, self.warnings = np.array([0.0, 1.0, 2.0]), 1, []
+
+    def channels(self):
+        return list(self.specs)
+
+    def di_atoms(self, scale):
+        total = 0.0
+        for spec, k in self.specs.items():
+            total = total + np.asarray(self.coefs[k]) * self.rates[k] * scale.get(spec, 1.0)
+        return total
 
 
 # ------------------------------------------------------------------------------------
@@ -49,9 +86,9 @@ def test_iaea_file_split_at_end_of_evaluated_range(tmp_path):
     E = np.arange(10.0, 31.0)
     write_xs(lib(tmp_path, KEY), E, np.full(E.size, 100.0), np.where(E <= 20, 5.0, 0.0))
     st, g = fake_state(tmp_path, np.linspace(15.5, 24.5, 10), np.ones(10))
-    library, share = channel_source(xu.target_channel(st, KEY), g)
+    library, share, _ = xp.channel_source(xp.target_channel(st, KEY), g)
     assert library == "iaea.2024 + TENDL-2023"
-    assert share[xu.IAEA] == pytest.approx(0.5) and share[xu.IAEA_EXTENDED] == pytest.approx(0.5)
+    assert share[xp.IAEA] == pytest.approx(0.5) and share[xp.IAEA_EXTENDED] == pytest.approx(0.5)
 
 
 def test_share_is_weighted_by_the_rate(tmp_path):
@@ -60,16 +97,16 @@ def test_share_is_weighted_by_the_rate(tmp_path):
     write_xs(lib(tmp_path, KEY), E, np.where(E <= 20, 100.0, 300.0),
              np.where(E <= 20, 5.0, 0.0))
     st, g = fake_state(tmp_path, [15.0, 25.0], [1.0, 1.0])
-    _, share = channel_source(xu.target_channel(st, KEY), g)
-    assert share[xu.IAEA] == pytest.approx(0.25) and share[xu.IAEA_EXTENDED] == pytest.approx(0.75)
+    _, share, _ = xp.channel_source(xp.target_channel(st, KEY), g)
+    assert share[xp.IAEA] == pytest.approx(0.25) and share[xp.IAEA_EXTENDED] == pytest.approx(0.75)
 
 
 def test_two_column_file_is_tendl(tmp_path):
     E = np.linspace(10, 20, 11)
     write_xs(lib(tmp_path, KEY), E, np.full(11, 100.0), library="tendl.2025")
     st, g = fake_state(tmp_path, [15.0], [1.0])
-    library, share = channel_source(xu.target_channel(st, KEY), g)
-    assert library == "tendl.2025" and share[xu.TENDL] == 1.0
+    library, share, _ = xp.channel_source(xp.target_channel(st, KEY), g)
+    assert library == "tendl.2025" and share[xp.TENDL] == 1.0
 
 
 def test_xsfile_is_user(tmp_path):
@@ -79,8 +116,8 @@ def test_xsfile_is_user(tmp_path):
     write_xs(user, E, np.full(11, 100.0), np.full(11, 5.0), library="my measurement")
     st, g = fake_state(tmp_path, [15.0], [1.0])
     st.xsfile[KEY] = str(user)
-    _, share = channel_source(xu.target_channel(st, KEY), g)
-    assert share[xu.USER] == 1.0
+    _, share, _ = xp.channel_source(xp.target_channel(st, KEY), g)
+    assert share[xp.USER] == 1.0
 
 
 def test_zero_rate_has_no_share(tmp_path):
@@ -88,8 +125,19 @@ def test_zero_rate_has_no_share(tmp_path):
     E = np.linspace(10, 20, 11)
     write_xs(lib(tmp_path, KEY), E, np.full(11, 100.0), library="tendl.2025")
     st, g = fake_state(tmp_path, [25.0], [1.0])
-    _, share = channel_source(xu.target_channel(st, KEY), g)
+    _, share, _ = xp.channel_source(xp.target_channel(st, KEY), g)
     assert sum(share.values()) == 0.0
+
+
+def test_self_check_warns_when_rates_differ(tmp_path):
+    """Rebuilt rate is 100 s^-1; a solver rate of 200 means the labels may not match."""
+    E = np.linspace(10, 20, 11)
+    write_xs(lib(tmp_path, KEY), E, np.full(11, 100.0), library="tendl.2025")
+    st, g = fake_state(tmp_path, [15.0], [1.0])
+    st.reaction_rate[KEY] = 100.0
+    assert xp.channel_source(xp.target_channel(st, KEY), g)[2] == []
+    st.reaction_rate[KEY] = 200.0
+    assert "labels may not match" in xp.channel_source(xp.target_channel(st, KEY), g)[2][0]
 
 
 # ------------------------------------------------------------------------------------
@@ -104,10 +152,10 @@ def test_route_share_weights_channels_by_sensitivity(tmp_path):
     st, g = fake_state(tmp_path, [15.0], [1.0])
     solver = LinearSolver(st, {KEY: [0, 3.0, 3.0], PARENT: [0, 1.0, 1.0]},
                           {KEY: 100.0, PARENT: 100.0})
-    p = data_provenance(st, (43, 99, 1), solver, grid=g, fd_step=1e-4)
-    assert p.share[1][xu.IAEA] == pytest.approx(0.75)
-    assert p.share[1][xu.TENDL] == pytest.approx(0.25)
-    assert p.main(1) == xu.IAEA
+    p = xp.data_provenance(st, (43, 99, 1), solver, grid=g)
+    assert p.share[1][xp.IAEA] == pytest.approx(0.75)
+    assert p.share[1][xp.TENDL] == pytest.approx(0.25)
+    assert p.main(1) == xp.IAEA
     assert [c.spec.product for c in p.channels] == [(43, 99, 1), (42, 99, 0)]  # by weight
     assert p.libraries == ["iaea.2024 + TENDL-2023", "tendl.2025"]
     assert p.main(0) is None                       # no DI at t = 0: nothing to label
@@ -118,42 +166,53 @@ def test_report_has_fixed_descriptions_and_note(tmp_path):
     write_xs(lib(tmp_path, KEY), E, np.full(11, 100.0), library="tendl.2025")
     st, g = fake_state(tmp_path, [15.0], [1.0])
     solver = LinearSolver(st, {KEY: [0, 1.0, 1.0]}, {KEY: 100.0})
-    text = report_provenance(data_provenance(st, (43, 99, 1), solver, grid=g, fd_step=1e-4))
-    assert DESCRIPTION[xu.TENDL] in text and DESCRIPTION[xu.IAEA] not in text
-    assert " ".join(RERUN_NOTE.split()) in " ".join(text.split())
+    text = xp.report_provenance(xp.data_provenance(st, (43, 99, 1), solver, grid=g))
+    assert xp.DESCRIPTION[xp.TENDL] in text and xp.DESCRIPTION[xp.IAEA] not in text
+    assert " ".join(xp.RERUN_NOTE.split()) in " ".join(text.split())
+
+
+def test_channel_source_main():
+    c = xp.ChannelSource(None, "x", {xp.IAEA: 0.3, xp.TENDL: 0.7}, np.zeros(1))
+    assert c.main == xp.TENDL
 
 
 # ------------------------------------------------------------------------------------
 # Comparison sentences: one fixed sentence per rule
 # ------------------------------------------------------------------------------------
 
-def _prov(route: str, main: str | None) -> Provenance:
+def _prov(route: str, main: str | None) -> xp.Provenance:
     """A Provenance whose share at EOI is 100% `main` (or nothing produced)."""
-    share = {s: float(s == main) for s in xu.SOURCES}
-    return Provenance(route, (43, 99, 1), "test", np.array([0.0, 1.0]), 1, [],
-                      [share, share], [])
+    share = {s: float(s == main) for s in xp.SOURCES}
+    return xp.Provenance(route, (43, 99, 1), "test", np.array([0.0, 1.0]), 1, [],
+                         [share, share], [])
 
 
 @pytest.mark.parametrize("ma, mb, expected", [
-    (xu.IAEA, xu.IAEA, "Both routes rest mainly on IAEA recommended data"),
-    (xu.TENDL, xu.TENDL, "Both routes rest mainly on the same kind of data"),
-    (xu.IAEA, xu.TENDL, "may come from the different kinds of data"),
-    (None, xu.IAEA, "is not produced by A"),
+    (xp.IAEA, xp.IAEA, "Both routes rest mainly on IAEA recommended data"),
+    (xp.TENDL, xp.TENDL, "Both routes rest mainly on the same kind of data"),
+    (xp.IAEA, xp.TENDL, "may come from the different kinds of data"),
+    (None, xp.IAEA, "is not produced by A"),
 ])
 def test_comparison_rules(ma, mb, expected):
-    assert expected in compare_provenance(_prov("A", ma), _prov("B", mb))
+    assert expected in xp.compare_provenance(_prov("A", ma), _prov("B", mb))
 
 
 def test_same_situation_gives_same_sentence():
     """Fixed rules: the sentence depends only on the main sources, not on other details."""
-    one = compare_provenance(_prov("A", xu.TENDL), _prov("B", xu.TENDL))
-    two = compare_provenance(_prov("C", xu.TENDL), _prov("D", xu.TENDL))
+    one = xp.compare_provenance(_prov("A", xp.TENDL), _prov("B", xp.TENDL))
+    two = xp.compare_provenance(_prov("C", xp.TENDL), _prov("D", xp.TENDL))
     assert one == two
 
 
 # ------------------------------------------------------------------------------------
 # p + Mo100 -> Tc-99m on the real library; expectations read from the library files
 # ------------------------------------------------------------------------------------
+
+# Data folders as the code finds them (same as tests/test_samples.py)
+ISOTOPIA, LIBS = (Path(d) for d in data_directories())
+needs_library = pytest.mark.skipif(not (LIBS / "p" / "Mo100").is_dir(),
+                                   reason="needs isotopia.libs/p/Mo100")
+
 
 def _run(ebeam: float, eback: float):
     from isotopia_py.run import run
@@ -165,7 +224,7 @@ def _run(ebeam: float, eback: float):
 
 def _evaluated_range(path: str) -> tuple[float, float] | None:
     """(lowest, highest) energy with dxs > 0 in a library file; None if it has no dxs."""
-    _, data = xu.read_xs_file(path)
+    _, data = xp.read_xs_file(path)
     if data.shape[1] < 3 or not (data[:, 2] > 0).any():
         return None
     E = data[data[:, 2] > 0, 0]
@@ -176,32 +235,44 @@ def _evaluated_range(path: str) -> tuple[float, float] | None:
 def test_mo100_labels_follow_the_library_files():
     """Inside the evaluated range: IAEA; fully above it: no IAEA share. Both read from the
     Tc99m file itself, so no library content is written into the test."""
-    path = str(LIBS / "p" / "Mo100")
     st = _run(16.0, 12.0)
-    spec = xu.target_channel(st, (43, 99, 1))
+    spec = xp.target_channel(st, KEY)
     rng = _evaluated_range(spec.path)
     if rng is None:
         pytest.skip(f"{spec.path} has no dxs column: no IAEA range to test")
     lo, hi = rng
-    p = data_provenance(st, (43, 99, 1), "port")
+    p = xp.data_provenance(st, (43, 99, 1), "port")
     if lo <= 12.0 and 16.0 <= hi:
-        assert p.main(p.eoi) == xu.IAEA
-    st2 = _run(hi + 20.0, hi + 5.0)              # a window entirely above the range
-    p2 = data_provenance(st2, (43, 99, 1), "port")
+        assert p.main(p.eoi) == xp.IAEA
+    p2 = xp.data_provenance(_run(hi + 20.0, hi + 5.0), (43, 99, 1), "port")   # above the range
     tc = next(c for c in p2.channels if c.spec.product == (43, 99, 1))
-    assert tc.share[xu.IAEA] == 0.0 and path in tc.spec.path
+    assert tc.share[xp.IAEA] == 0.0
+
+
+@needs_library
+def test_mo100_port_rates_rebuilt_and_state_restored():
+    """No self-check warning, and the port's inventories are unchanged afterwards."""
+    st = _run(16.0, 12.0)
+    before = np.array(st.Niso[KEY], copy=True)
+    p = xp.data_provenance(st, (43, 99, 1), "port")
+    assert not any("labels may not match" in w for w in p.warnings)
+    assert np.array_equal(st.Niso[KEY], before)
 
 
 @needs_library
 def test_mo100_solvers_agree_on_labels():
     """Port and matrix solver use the same channels at EOI, so the labels agree."""
     st = _run(16.0, 12.0)
-    port = data_provenance(st, (43, 99, 1), "port")
-    matrix = data_provenance(st, (43, 99, 1), "matrix")
-    for s in xu.SOURCES:
+    port = xp.data_provenance(st, (43, 99, 1), "port")
+    matrix = xp.data_provenance(st, (43, 99, 1), "matrix")
+    for s in xp.SOURCES:
         assert matrix.share[matrix.eoi][s] == pytest.approx(port.share[port.eoi][s], abs=0.01)
 
 
-def test_channel_source_main():
-    c = ChannelSource(None, "x", {xu.IAEA: 0.3, xu.TENDL: 0.7}, np.zeros(1))
-    assert c.main == xu.TENDL
+@needs_library
+def test_mo100_double_hitting_finds_second_hit_channels():
+    """With every product hit, channels on products appear and their rates are rebuilt."""
+    st = _run(16.0, 12.0)
+    p = xp.data_provenance(st, (43, 99, 1), "hits", window=Window(2, 1, 1, 1))
+    assert any(c.spec.hit != (42, 100, 0) for c in p.channels)
+    assert not any("labels may not match" in w for w in p.warnings)

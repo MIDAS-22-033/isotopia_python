@@ -1,8 +1,8 @@
 """Where the cross sections behind a desired isotope (DI) come from, for one route.
 
-Not in the Fortran. For a route the port has already run, this module lists every
-reaction channel that can feed the DI and says, without attaching any uncertainty value,
-which kind of cross-section data each one rests on:
+Extension 6. Not in the Fortran. For a route the port has already run, this module lists
+every reaction channel that can feed the DI and says, without attaching any uncertainty
+value, which kind of cross-section data each one rests on:
 
     IAEA            IAEA recommended cross section, evaluated directly from selected
                     measurements (Pade fits, no nuclear model). About 150 medical-isotope
@@ -11,58 +11,60 @@ which kind of cross-section data each one rests on:
                     join the IAEA curve at its first or last point (manual Section 5.2).
     TENDL           TENDL nuclear-model calculation (TALYS). Used for every channel and
                     energy that the IAEA database does not cover.
-    user            A file given with the 'xsfile' keyword.
+    user            A file given with the 'xsfile' keyword (manual Section 6.1).
 
 Where the IAEA evaluation exists ISOTOPIA prefers it to TENDL: the manual calls a global
 library not always the best description of an individual channel (Section 5.2) and the
-IAEA database "indispensable" for the channels it covers (Section 8). The labels state
-the source only; they do not say how far any cross section may be off.
+IAEA database indispensable for the channels it covers (Section 8). The labels state the
+source only; they do not say how far any cross section may be off.
 
-How the labels are found (every rule reads the installed library, so the labels follow a
-new library version with no code change):
+Overview (every rule reads the installed library, so the labels follow a new library
+version with no code change):
 
-1. Channels         The solver (port, matrix, or matrix with double hitting) lists the
-                    channels whose product is the DI or can decay or react into it
-                    (xs_uncertainty.PortSolver / MatrixSolver).
+1. Channels         A solver lists the channels (hit nuclide -> product) whose product is
+                    the DI or can decay or react into it:
+                      "port"    the port's analytic equations (kinetics.py): the DI and its
+                                one beta parent, made from the target
+                      "matrix"  Nate's matrix solver (irradiation.py), target reactions only
+                      "hits"    the matrix solver with every product hit too (daughters.py,
+                                double hitting); needs a daughters.Window
 2. Source per point Each channel's file is read and every energy point of the rate
-                    integral is tagged (xs_uncertainty.source_tags): file type from its
-                    header and columns, evaluated range from where dxs > 0.
-3. Channel share    The share of the channel's reaction rate coming from each source:
-                    the rate is sum_k w_k sigma_k (manual Eq. 4.20 / 4.11), so each grid
-                    point's term w_k sigma_k is credited to that point's source.
-4. Route share      Channels are weighted by how strongly the DI amount depends on them,
-                    |s_c| with s_c = dlnN/dlnR_c (finite differences through the solver),
-                    at EOI and after cooling. For a channel that makes the DI directly,
-                    s_c is close to its fraction of the DI atoms.
+                    integral is tagged: file type from its header and columns, IAEA
+                    evaluated range from where dxs > 0 (source_tags).
+3. Channel share    The rate is R = scale * sum_k w_k sigma_k * 1e-27 (manual Eq. 4.20 for
+                    charged particles, Eq. 4.11 for neutrons and photons; grid and weights
+                    from daughters.rate_grid). Each term is credited to its point's source.
+4. Route share      Channels are weighted by |s_c|, s_c = dlnN/dlnR_c, the % change of the
+                    DI amount per % change of that rate, found by rerunning the solver with
+                    one rate scaled (finite differences). For a channel that makes the DI
+                    directly, s_c is close to its fraction of the DI atoms.
 
-Units: energies MeV, times s, amounts atoms.
+Units: energies MeV, cross sections mb in the files (converted with 1e-27 exactly where
+the port does), rates s^-1, times s, amounts atoms.
 """
 from __future__ import annotations
 
+import os
 import textwrap
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
-from .daughters import RateGrid, Window, check_rate_grid, rate_grid
-from .xs_uncertainty import (
-    IAEA,
-    IAEA_EXTENDED,
-    MB_TO_CM2,
-    SOURCES,
-    TENDL,
-    USER,
-    ChannelSpec,
-    Settings,
-    Solver,
-    _label,
-    make_solver,
-    route_name,
-    sensitivities,
-    source_tags,
-)
+from .constants import NUMTIME, PARSYM, nuc
+from .daughters import RateGrid, Window, _residual_files, check_rate_grid, rate_grid
 
-Nuclide = tuple[int, int, int]    # (Z, A, I), I = 0 ground, 1 first isomer, ...
+Key = tuple[int, int, int]        # ISOTOPIA's (Z, A, is), is = -1 total, 0 ground, 1 isomer, ...
+Nuclide = tuple[int, int, int]    # project convention (Z, A, I), I = 0 ground, 1 first isomer
+
+MB_TO_CM2 = 1e-27                 # the port's own conversion factor (rates.py)
+FD_STEP = 1e-4                    # relative rate change for the finite differences
+SELFCHECK_RTOL = 1e-3             # rebuilt rate vs the solver's rate
+
+# Data-source tags, attached to every energy point of every channel
+IAEA, IAEA_EXTENDED, TENDL, USER = "IAEA", "IAEA-extended", "TENDL", "user"
+SOURCES = (IAEA, IAEA_EXTENDED, TENDL, USER)
 
 # One fixed description per source, used in every report (fixed rules: the same data
 # situation always gives the same words).
@@ -79,7 +81,354 @@ RERUN_NOTE = ("The DI yield depends directly on these cross sections. If better 
 
 
 # =====================================================================================
-# 1. Results
+# 1. Channels and their files
+# =====================================================================================
+
+@dataclass(frozen=True)
+class ChannelSpec:
+    """One reaction channel: `hit` -> `product`.
+
+    Attributes
+    ----------
+    hit : Nuclide
+        The nuclide hit by the beam (the target, or a product when double hitting).
+    product : Nuclide
+        The product (Z, A, I).
+    path : str
+        Cross-section file of the channel.
+    R_solver : float
+        The rate the solver uses for this channel [s^-1 per atom of `hit`], to check
+        that the labelled rate is the one the solver used.
+    user_file : bool
+        True if the file came from the 'xsfile' keyword.
+    """
+
+    hit: Nuclide
+    product: Nuclide
+    path: str
+    R_solver: float
+    user_file: bool = False
+
+    @property
+    def name(self) -> str:
+        return f"{_label(self.hit)} -> {_label(self.product)}"
+
+
+def port_key(st, nuclide: Nuclide) -> Key:
+    """ISOTOPIA key of a nuclide (Z, A, I): (Z, A, -1) unless the nuclide has isomers."""
+    z, a, i = nuclide
+    return (z, a, i) if st.Nisomer[(z, a)] >= 0 else (z, a, -1)
+
+
+def target_channel(st, key: Key) -> ChannelSpec:
+    """The target -> product channel for ISOTOPIA key `key`, as data.crosssections reads it.
+
+    An 'xsfile' keyword overrides the library file (data.py, crosssections).
+    """
+    iz, ia, is_ = key
+    override = st.xsfile.get(key, "").strip()
+    if override:
+        path, user = override, True
+    else:
+        ZA = f"{iz:03d}{ia:03d}" + {0: "g", 1: "m", 2: "n"}.get(is_, "")
+        name = f"{PARSYM[st.k0]}-{st.nuclide}-rp{ZA}.{st.libname}"
+        path, user = os.path.join(st.xspath, "residual", name), False
+    target = (st.Ztarget, st.Atarget, 0)
+    return ChannelSpec(target, (iz, ia, max(is_, 0)), path, float(st.reaction_rate[key]), user)
+
+
+# =====================================================================================
+# 2. Data source of every energy point of one channel
+# =====================================================================================
+
+def read_xs_file(path: str) -> tuple[dict[str, str], np.ndarray]:
+    """Read a YANDF cross-section table, keeping every column.
+
+    Returns the header as {key: value} (e.g. 'library', 'source') and the data as an
+    array with one row per energy: E [MeV], xs [mb] and, if present, dxs [mb]. The port's
+    reader (data._read_xs_table) keeps only the first two columns.
+    """
+    header: dict[str, str] = {}
+    rows: list[list[float]] = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                # '# library: tendl.2025' -> header['library'] = 'tendl.2025'
+                text = line.lstrip("#").strip()
+                if ":" in text:
+                    name, _, value = text.partition(":")
+                    header.setdefault(name.strip(), value.strip())
+                continue
+            rows.append([float(x) for x in line.split()[:3]])
+    width = min(len(r) for r in rows) if rows else 2
+    return header, np.array([r[:width] for r in rows], dtype=float).reshape(-1, width)
+
+
+def _on_grid(Elib: np.ndarray, ylib: np.ndarray, E: np.ndarray) -> np.ndarray:
+    """Linear interpolation onto the grid, zero outside [Elib[0], Elib[-1]).
+
+    Same rule as the port's rate loop (locate + pol1) and daughters.RateGrid.rate.
+    """
+    if len(Elib) < 2:
+        return np.zeros_like(E)
+    inside = (E >= Elib[0]) & (E < Elib[-1])
+    return np.where(inside, np.interp(E, Elib, ylib), 0.0)
+
+
+@dataclass
+class SourceTags:
+    """A channel's cross section on the grid and the data source of every grid point.
+
+    Attributes
+    ----------
+    library : str
+        The file's 'library:' header line, "unknown" if absent.
+    sigma : ndarray
+        Cross section on the grid energies [mb]; zero outside the file's range.
+    source : ndarray of str
+        IAEA, IAEA-extended, TENDL or user at every grid point.
+    """
+
+    library: str
+    sigma: np.ndarray
+    source: np.ndarray
+
+
+def source_tags(spec: ChannelSpec, E: np.ndarray) -> SourceTags:
+    """Read a channel's file and tag every grid energy [MeV] with its data source.
+
+    The rule, decided from the file alone, never from its name:
+    - user file ('xsfile' keyword)          -> user
+    - 3 columns, point where dxs > 0        -> IAEA (inside the evaluated range)
+    - 3 columns, point where dxs = 0        -> IAEA-extended (TENDL scaled to the IAEA
+                                               end point; ISOTOPIA writes dxs = 0 there,
+                                               manual Section 5.3)
+    - 2 columns                             -> TENDL
+    """
+    header, data = read_xs_file(spec.path)
+    sigma = _on_grid(data[:, 0], data[:, 1], E)
+    if spec.user_file:
+        source = np.full(E.shape, USER, dtype=object)
+    elif data.shape[1] >= 3:
+        # A grid point is evaluated only if both library points around it have dxs > 0
+        # (interpolating the 0/1 flag gives exactly 1 only then).
+        evaluated = _on_grid(data[:, 0], (data[:, 2] > 0).astype(float), E) > 0.999
+        source = np.where(evaluated, IAEA, IAEA_EXTENDED).astype(object)
+    else:
+        source = np.full(E.shape, TENDL, dtype=object)
+    return SourceTags(header.get("library", "unknown"), sigma, source)
+
+
+def channel_source(spec: ChannelSpec, grid: RateGrid) -> tuple[str, dict[str, float], list[str]]:
+    """Library header, per-source share of one channel's rate, and warnings.
+
+    Each grid point contributes scale * w_k * sigma_k * 1e-27 to the rate (manual
+    Eq. 4.20; Eq. 4.11 for neutrons and photons); that term is credited to the point's
+    source. If the rebuilt rate differs from the solver's, the labels would describe a
+    different number from the one reported, so a warning is given.
+    """
+    tags = source_tags(spec, grid.energies)
+    contrib = grid.scale * grid.weights * tags.sigma * MB_TO_CM2
+    R = float(contrib.sum())
+    share = {s: float(contrib[tags.source == s].sum() / R) if R > 0 else 0.0 for s in SOURCES}
+    warnings = []
+    if spec.R_solver > 0 and abs(R / spec.R_solver - 1) > SELFCHECK_RTOL:
+        warnings.append(f"{spec.name}: rate rebuilt from {spec.path} is {R:.6e} s^-1, the "
+                        f"solver's is {spec.R_solver:.6e} s^-1; labels may not match")
+    return tags.library, share, warnings
+
+
+# =====================================================================================
+# 3. Solvers: which channels feed the DI, and how strongly the DI depends on each
+# =====================================================================================
+
+class Solver(Protocol):
+    """What data_provenance needs from a kinetics solver.
+
+    Any object with these attributes and methods works (a Protocol is an agreed list of
+    methods, not a base class to inherit from).
+    """
+
+    times: np.ndarray            # output times [s]
+    eoi: int                     # index of the end of irradiation in `times`
+    warnings: list[str]          # the solver's own warnings (truncated chains, ...)
+
+    def channels(self) -> list[ChannelSpec]:
+        """Channels whose rate can change the DI amount."""
+
+    def di_atoms(self, scale: dict[ChannelSpec, float]) -> np.ndarray:
+        """DI atoms at `times`, with the rate of each channel in `scale` multiplied by its value."""
+
+
+class PortSolver:
+    """The port's own kinetics (kinetics.equations, ISOTOPIA's analytic solution).
+
+    The port feeds a product from the target and from one beta parent (Z-1 or Z+1, same
+    A), with the defects listed in equations_f90_findings.md.
+
+    How the rerun works: kinetics.equations recomputes every inventory from
+    st.reaction_rate. We change one rate, run it, read the DI, and in the end restore the
+    original rates and run it once more, which restores the State exactly. Only
+    single-isotope targets are supported (a natural target keeps running sums).
+    """
+
+    def __init__(self, st, di: Nuclide):
+        from .kinetics import equations
+        if st.flagnatural:
+            raise NotImplementedError("natural targets: call data_provenance inside the "
+                                      "isotope loop of run.natural (not implemented yet)")
+        self.st, self._equations = st, equations
+        self.di = port_key(st, di)
+        self.times = np.asarray(st.Tgrid[: NUMTIME + 1], dtype=float)
+        self.eoi = st.Ntime
+        self.warnings: list[str] = []
+        self._keys: dict[ChannelSpec, Key] = {}
+
+    def channels(self) -> list[ChannelSpec]:
+        st, (z, a, _) = self.st, self.di
+        keys = [self.di]
+        if st.flagdecay:
+            # Same parent rule as kinetics._equations: beta- parent at Z-1, beta+ at Z+1
+            for isob, rt in ((-1, 1), (1, 2)):
+                for is_p in range(-1, st.Nisomer[(z + isob, a)] + 1):
+                    pkey = (z + isob, a, is_p)
+                    if st.rtyp[pkey] == rt:
+                        keys.append(pkey)
+        specs = []
+        for k in keys:
+            if float(st.reaction_rate[k]) > 0:
+                spec = target_channel(st, k)
+                self._keys[spec] = k
+                specs.append(spec)
+        return specs
+
+    def di_atoms(self, scale: dict[ChannelSpec, float]) -> np.ndarray:
+        st = self.st
+        keys = {self._keys[s]: f for s, f in scale.items()}
+        saved = {k: st.reaction_rate[k] for k in keys}
+        try:
+            for k, f in keys.items():
+                st.reaction_rate[k] = np.float32(float(saved[k]) * f)
+            self._equations(st)
+            return np.asarray(st.Niso[self.di][: NUMTIME + 1], dtype=float).copy()
+        finally:
+            for k, r in saved.items():
+                st.reaction_rate[k] = r
+            self._equations(st)          # back to the original inventories
+
+
+class MatrixSolver:
+    """Nate's matrix solver (irradiation.irradiate), optionally with double hitting.
+
+    window = None: only the target is hit (Irradiation.from_state), as in ISOTOPIA.
+    window = daughters.Window(...): every nuclide in the window is hit too
+    (daughters.hit_reactions), so products can be made by second and later hits.
+
+    The channels are those whose product can reach the DI through decay or reactions:
+    the DI's ancestors in the network matrix A + R. One rate is scaled per rerun on a
+    copy of the reactions; nothing in Nate's code is edited.
+    """
+
+    def __init__(self, st, di: Nuclide, window: Window | None = None, times=None):
+        from .daughters import hit_reactions
+        from .decaylib import OUTSIDE, DecayLibrary
+        from .inputdeck import data_directories
+        from .irradiation import Irradiation, irradiate, isotopia_times
+        from .matrix import Reactions, build_chain
+
+        if st.flagnatural:
+            raise NotImplementedError("natural targets are not implemented yet")
+        self.st, self.di, self._irradiate, self._Reactions = st, di, irradiate, Reactions
+        # The decay data next to files/abundance, found as the port finds them
+        # (inputdeck.data_directories): this also works when files/ is inside the
+        # repository, which decaylib.default_decay_dir does not look for yet.
+        self.library = DecayLibrary(Path(data_directories()[0]) / "files" / "decay")
+        self.irr = Irradiation.from_state(st)
+        self.warnings: list[str] = []
+        if window is None:
+            self.reactions = {self.irr.target: Reactions(self.irr.burnup, self.irr.rates)}
+        else:
+            self.reactions, self.warnings = hit_reactions(st, self.irr, window, self.library)
+        self.times = np.asarray(list(times) if times is not None else isotopia_times(st), float)
+        self.eoi = int(np.searchsorted(self.times, self.irr.t_irr, side="right") - 1)
+
+        # --- The DI's ancestors: walk the network matrix upstream from the DI -----------
+        net = build_chain([self.irr.target], self.library, "warn", reactions=self.reactions)
+        M = np.asarray(net.A) + np.asarray(net.R)    # M[i, j] > 0: j feeds i
+        found = set()
+        if di in net.index:
+            found, todo = {di}, [di]
+            while todo:
+                i = net.index[todo.pop()]
+                for j in np.nonzero(M[i])[0]:
+                    parent = net.nuclides[j]
+                    if j != i and parent not in found:
+                        found.add(parent)
+                        todo.append(parent)
+
+        # --- Channels whose product is the DI or an ancestor of it ----------------------
+        self._specs: list[ChannelSpec] = []
+        target = self.irr.target
+        for hit, rx in self.reactions.items():
+            files = None if hit == target else _residual_files(st, hit)[0]
+            for product, rate in rx.products.items():
+                if product == OUTSIDE or product not in found or rate <= 0:
+                    continue
+                if hit == target:
+                    spec = target_channel(st, port_key(st, product))
+                    spec = ChannelSpec(hit, product, spec.path, rate, spec.user_file)
+                else:
+                    spec = ChannelSpec(hit, product, files[product], rate)
+                self._specs.append(spec)
+
+    def channels(self) -> list[ChannelSpec]:
+        return list(self._specs)
+
+    def di_atoms(self, scale: dict[ChannelSpec, float]) -> np.ndarray:
+        reactions = dict(self.reactions)
+        for spec, f in scale.items():
+            rx = reactions[spec.hit]
+            products = dict(rx.products)
+            products[spec.product] = products[spec.product] * f
+            reactions[spec.hit] = self._Reactions(rx.loss, products)
+        inv = self._irradiate(self.irr, self.times, self.library, "warn", reactions=reactions)
+        return np.asarray(inv[self.di], dtype=float)
+
+
+def make_solver(st, di: Nuclide, solver: str | Solver, window: Window | None = None):
+    """Return (name, Solver) for solver = "port", "matrix", "hits" or a Solver object."""
+    name = solver if isinstance(solver, str) else type(solver).__name__
+    if solver == "port":
+        solver = PortSolver(st, di)
+    elif solver == "matrix":
+        solver = MatrixSolver(st, di)
+    elif solver == "hits":
+        if window is None:
+            raise ValueError("solver='hits' needs window=daughters.Window(...)")
+        solver = MatrixSolver(st, di, window)
+    return name, solver
+
+
+def sensitivities(solver: Solver, specs: list[ChannelSpec], h: float = FD_STEP):
+    """DI atoms N0 at the solver's times, and s_c(t) = dlnN/dlnR_c for every channel.
+
+    Central finite differences: s_c = [N(R_c(1+h)) - N(R_c(1-h))] / (2 h N), the %
+    change of N per % change of R_c (0 where N = 0).
+    """
+    N0 = solver.di_atoms({})
+    sens: dict[ChannelSpec, np.ndarray] = {}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for s in specs:
+            up, down = solver.di_atoms({s: 1 + h}), solver.di_atoms({s: 1 - h})
+            sens[s] = np.where(N0 > 0, (up - down) / (2 * h * N0), 0.0)
+    return N0, sens
+
+
+# =====================================================================================
+# 4. Results
 # =====================================================================================
 
 @dataclass
@@ -125,7 +474,7 @@ class Provenance:
     eoi : int
     channels : list of ChannelSource
         Sorted by weight at EOI, largest first.
-    share : ndarray of dict
+    share : list of dict
         share[t][source]: fraction of the DI's dependence on cross sections that rests
         on each source, at each output time (sum 1 where the DI is produced).
     libraries : list of str
@@ -150,26 +499,12 @@ class Provenance:
 
 
 # =====================================================================================
-# 2. Building the labels
+# 5. Building the labels for a route
 # =====================================================================================
-
-def channel_source(spec: ChannelSpec, grid: RateGrid) -> tuple[str, dict[str, float]]:
-    """Library header and per-source share of one channel's reaction rate.
-
-    Each grid point contributes scale * w_k * sigma_k * 1e-27 to the rate (manual
-    Eq. 4.20 for charged particles, Eq. 4.11 for neutrons and photons); that term is
-    credited to the point's source.
-    """
-    tags = source_tags(spec, grid.energies)
-    contrib = grid.scale * grid.weights * tags.sigma * MB_TO_CM2
-    R = float(contrib.sum())
-    share = {s: float(contrib[tags.source == s].sum() / R) if R > 0 else 0.0 for s in SOURCES}
-    return tags.library, share
-
 
 def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
                     window: Window | None = None, grid: RateGrid | None = None,
-                    fd_step: float | None = None) -> Provenance:
+                    fd_step: float = FD_STEP) -> Provenance:
     """Which cross-section data the DI amount of the route just run rests on.
 
     Parameters
@@ -184,9 +519,8 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
         Network limit for solver="hits".
     grid : daughters.RateGrid, optional
         Default: daughters.rate_grid(st), checked against the port's rates.
-    fd_step : float, optional
-        Finite-difference step for the weights; default fd_step in
-        xs_uncertainty_defaults.json.
+    fd_step : float
+        Relative rate change for the finite differences (dimensionless).
 
     Returns
     -------
@@ -196,14 +530,13 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
         grid = rate_grid(st)
         check_rate_grid(st, grid)           # raises if the weights do not match the port
     name, solver = make_solver(st, di, solver, window)
-    h = fd_step if fd_step is not None else Settings.load().fd_step
 
     # --- Source shares of every channel that can feed the DI ---------------------------
     specs = solver.channels()
     sources = {s: channel_source(s, grid) for s in specs}
 
     # --- Weights: how strongly the DI amount depends on each channel -------------------
-    N0, sens = sensitivities(solver, specs, h)
+    N0, sens = sensitivities(solver, specs, fd_step)
     channels = [ChannelSource(s, sources[s][0], sources[s][1], np.abs(sens[s])) for s in specs]
     channels.sort(key=lambda c: -c.weight[solver.eoi])
 
@@ -214,7 +547,7 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
         share.append({src: (sum(c.weight[t] * c.share[src] for c in channels) / total
                             if total > 0 else 0.0) for src in SOURCES})
 
-    warnings = list(solver.warnings)
+    warnings = list(solver.warnings) + [w for s in specs for w in sources[s][2]]
     if not specs or N0[solver.eoi] <= 0:
         warnings.append(f"{_label(di)}: not produced in this route; no data sources to label")
     libraries = sorted({c.library for c in channels})
@@ -223,7 +556,7 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "port",
 
 
 # =====================================================================================
-# 3. Text output and route comparison (fixed wording)
+# 6. Text output and route comparison (fixed wording)
 # =====================================================================================
 
 def _shares(share: dict[str, float]) -> str:
@@ -263,8 +596,8 @@ def report_provenance(p: Provenance) -> str:
 def compare_provenance(a: Provenance, b: Provenance, when: str = "eoi") -> str:
     """Fixed sentences describing the data behind two routes to the same DI.
 
-    The "main" source of a route is the one with the largest share at the chosen time.
-    The rules, in order:
+    The "main" source of a route is the one with the largest share at the chosen time
+    ("eoi" or "cooled"). The rules, in order:
       either route does not make the DI      -> say so
       both main sources IAEA                 -> both rest mainly on evaluated data
       same main source otherwise             -> both rest mainly on that kind of data
@@ -287,3 +620,20 @@ def compare_provenance(a: Provenance, b: Provenance, when: str = "eoi") -> str:
     return (f"{a.route} rests mainly on {da}; {b.route} rests mainly on {db}. Part of the "
             "difference in yield between these routes may come from the different kinds "
             "of data rather than from the routes themselves.")
+
+
+# =====================================================================================
+# 7. Small helpers
+# =====================================================================================
+
+def route_name(st) -> str:
+    """Route description, e.g. "p + Mo100, 16 -> 12 MeV" (no energies for n and gamma)."""
+    target = st.targetnuclide.strip()
+    return (f"{PARSYM[st.k0]} + {target}, {float(st.Ebeam):g} -> {float(st.Eback):g} MeV"
+            if st.k0 > 1 else f"{PARSYM[st.k0]} + {target}")
+
+
+def _label(key) -> str:
+    """Tc99_m1 style label for (Z, A, is) or (Z, A, I); total (is = -1) prints as Tc99."""
+    z, a, i = key
+    return f"{nuc(z).strip()}{a}" + (f"_m{i}" if i > 0 else "")
