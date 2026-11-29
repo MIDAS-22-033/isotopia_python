@@ -311,9 +311,10 @@ Assumptions and limitations
   of atoms) and weights the results by abundance (natural.f90). Elements with an
   isotope missing from the library are skipped; single-isotope elements are the
   isotope rows. The element's own isotopes are not listed as products.
-- Enriched targets use the natural element's mass density with the isotope's mass
-  number (isotopia_py default), so their atoms per cm3 differ from natural by
-  M_nat / A (about +-4% for Mo).
+- Enriched targets: density rho_nat * A / M_nat (isotopia_py run._enriched_density),
+  so they have the natural element's atoms per cm3 and, for the same thickness,
+  the same Eback as the natural target. Elements without natural isotopes (e.g.
+  Tc) keep the tabulated density, with a warning.
 - Masses and activities are of each product alone: isotopic and chemical purity
   are not reported, and the exclusion list of the single-DI search is not applied.
 - Charged particles: the thickness is passed to ISOTOPIA, which solves Eback with

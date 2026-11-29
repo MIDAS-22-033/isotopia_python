@@ -77,10 +77,12 @@ def test_thickness_round_trip_for_other_targets(particle, element, mass):
 def test_srim_target_thickness_matches_energyloss_module():
     """The run and energyloss.RangeTable give the same thickness for the same inputs."""
     st = _setup(*MO100, "Eback 12.")
-    # atoms per cm3 use the mass number of the isotope, as the Fortran does
+    # atoms per cm3 use the mass number of the isotope, as the Fortran does, with the
+    # enriched target's density rho_table * 100 / M_nat (run._enriched_density)
     assert float(st.molar_mass()) == 100.0
+    assert st.rho_target == RHOTABLE[42 - 1] * S(100) / st.M_natural
     independent = RangeTable.from_srim(
-        srim.load_table("p", 42), rho=float(RHOTABLE[42 - 1]), mass=100.0
+        srim.load_table("p", 42), rho=float(st.rho_target), mass=100.0
     )
     assert _leff(st) == pytest.approx(
         float(independent.thickness(16.0, 12.0)), rel=1e-6
@@ -95,7 +97,7 @@ def test_srim_target_thickness_matches_energyloss_module():
 def test_default_is_srim_where_a_table_exists():
     st = _setup(*MO100, "Eback 12.")
     assert st.stopping_model == "srim" and st.out.getvalue() == ""
-    assert st.rho_target == RHOTABLE[42 - 1]
+    assert st.rho_natural == RHOTABLE[42 - 1]          # scaled for the enriched Mo-100 target
 
 
 @pytest.mark.parametrize(

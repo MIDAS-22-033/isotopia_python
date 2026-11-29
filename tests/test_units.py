@@ -65,8 +65,10 @@ def test_transuranium_with_density_needs_no_rho(element, mass):
     assert _check_input("projectile n", f"element {element}", f"mass {mass}").rho_target == S(-1)
 
 
-def _reacinitial_output(z: int, rho: float = -1.0, iso: int = 1):
+def _reacinitial_output(z: int, rho: float = -1.0, iso: int = 1, state: list | None = None):
     st = State(out=io.StringIO())
+    if state is not None:
+        state.append(st)
     st.Ztarget, st.Atarget, st.k0 = z, 2 * z, 2
     st.Ebeam, st.Eback = S(16.0), S(12.0)      # reacinitial now also sets up the stopping power
     st.rho_target = S(rho)
@@ -79,8 +81,18 @@ def _reacinitial_output(z: int, rho: float = -1.0, iso: int = 1):
 
 @pytest.mark.parametrize("z", sorted(ALLOTROPES))
 def test_allotrope_message_keeps_table_default(z):
-    rho, text = _reacinitial_output(z)
-    assert rho == RHOTABLE[z - 1]
+    """The message marks the table density as the default. The target here is a single
+    isotope (A = 2Z), so its density is that default scaled to the mass number
+    (run._enriched_density): rho_table * A / M_nat."""
+    states: list = []
+    rho, text = _reacinitial_output(z, state=states)
+    st = states[0]
+    if st.M_natural > 0:
+        assert st.rho_natural == RHOTABLE[z - 1]
+        assert rho == st.rho_natural * S(st.Atarget) / st.M_natural
+    else:                                   # no natural isotopes (e.g. Bk): table value, warned
+        assert rho == RHOTABLE[z - 1] and "has no natural abundances" in text
+    assert f"{float(RHOTABLE[z - 1]):8.3f} g/cm^3  (default)" in text
     assert "ISOTOPIA-warning: other densities were found" in text
     for form, _ in ALLOTROPES[z]:
         assert form in text

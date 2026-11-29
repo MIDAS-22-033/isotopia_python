@@ -146,6 +146,10 @@ def prodout(st: State) -> None:
     if st.k0 != 1:
         w(" Beam current [" + st.cstr + "]: " + f(st.Ibeam_input, 12, 3))
     w(" Target material density [g/cm^3]:" + es(st.rho_target, 15, 6))
+    if st.rho_natural > 0:    # not in the Fortran: enriched target (run._enriched_density)
+        w(f"   = natural {nuc(st.Ztarget).strip()} density {float(st.rho_natural):.6f} g/cm^3 x"
+          f" {st.Atarget} / {float(st.M_natural):.4f} (abundance-weighted mass number): the"
+          " enriched target has the natural element's atoms per cm^3; keyword 'rho' overrides")
     w(" Target area [cm^2]:" + es(st.Area, 15, 6))
     # Not in the Fortran: the stopping-power model and, if it was given, the thickness
     if st.k0 > 1 and not st.fortran_defaults:

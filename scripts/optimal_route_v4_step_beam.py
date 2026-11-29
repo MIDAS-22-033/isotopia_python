@@ -1176,7 +1176,9 @@ Assumptions and limitations
 - Charged particles: the thickness is passed to ISOTOPIA ('thickness' keyword),
   which solves Eback with its own stopping-power model: SRIM tables where they
   exist (p, d, t, h, a in H to U, Z = 1-92), otherwise Bethe-Bloch
-  (isotopia_py.rates._setup_target), and the 25 degC density table. The model
+  (isotopia_py.rates._setup_target), and the 25 degC density table, scaled for
+  an enriched target to rho_nat * A / M_nat (same atoms per cm3 as the natural
+  element; isotopia_py.run._enriched_density). The model
   used is in the 'stopping' column, and every target on Bethe-Bloch is listed
   under Warnings. Eback_MeV and Leff_cm are ISOTOPIA's values. If the beam stops
   in the target, SRIM runs set Eback to the lowest table energy and irradiate

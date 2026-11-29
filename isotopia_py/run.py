@@ -43,6 +43,8 @@ def reacinitial(st: State) -> None:
         if st.iso == 1:
             for line in allotrope_warning(st.Ztarget, st.rho_target):
                 st.write(line)
+        if not st.flagnatural:
+            _enriched_density(st)
     # Irradiation and cooling times, transformed back to years, days, etc.
     st.Tir = _seconds(st.Tirrad, st.unitTirrad, st.timeunit)
     st.Tirrad = [0] + time_breakdown(st.Tir, YEARSEC, DAYSEC, HOURSEC, MINUTESEC, single=True)
@@ -54,6 +56,32 @@ def reacinitial(st: State) -> None:
     # Not in the Fortran: stopping-power model and, for a thickness input, Eback
     if st.k0 > 1:
         rates.setup_stopping(st)
+
+
+def _enriched_density(st: State) -> None:
+    """Density of an enriched (single-isotope) target: rho_nat * A / M_nat [g/cm3].
+
+    Not in the Fortran (which uses the element's density for every isotope). The
+    density table holds the natural element; replacing its atoms by one isotope
+    leaves the atomic spacing, and so the atoms per cm3, essentially unchanged (the
+    lattice parameter depends on isotope mass only through small anharmonic
+    effects; Cardona and Thewalt, Rev. Mod. Phys. 77, 1173 (2005); Plekhanov,
+    Phys. Usp. 46, 689 (2003)), so the mass density scales with the mass number:
+    rho = rho_nat A / M_nat, M_nat being the abundance-weighted mass number
+    (data.natural_mass_number). Atoms per cm3 then equal those of the natural
+    target, N_A rho_nat / M_nat, and so do the stopping power, Eback and Leff.
+    Applies only when the density comes from the table: the keyword 'rho' is used
+    as given, and 'fortran_defaults' keeps the Fortran's density.
+    """
+    M_nat = data.natural_mass_number(st)
+    sym, A = nuc(st.Ztarget).strip(), st.Atarget
+    if M_nat is None:
+        st.write(f" ISOTOPIA-warning: {sym} has no natural abundances, so the tabulated density"
+                 f" {float(st.rho_target):.6f} g/cm^3 is used for {sym}{A} as it is;"
+                 " set the keyword 'rho' to give its density")
+        return
+    st.rho_natural, st.M_natural = st.rho_target, M_nat
+    st.rho_target = st.rho_natural * S(A) / M_nat     # reported by output.prodout
 
 
 def isotopiainitial(st: State) -> None:
