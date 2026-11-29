@@ -256,7 +256,7 @@ def test_mo100_labels_follow_the_library_files():
 @needs_library
 def test_mo100_auto_reproduces_the_main_run():
     """Double hitting is on by default: 'auto' uses it, matches the main run's Tc-99m
-    atoms at every time (no self-check warning), and finds second-hit channels."""
+    atoms at EOI and end of cooling (no self-check warning), and finds second-hit channels."""
     st = _run(16.0, 12.0)
     assert st.flaghits
     before = np.array(st.Niso[KEY], copy=True)
@@ -305,3 +305,18 @@ def test_mo100_double_hitting_with_a_chosen_window():
     p = xp.data_provenance(st, (43, 99, 1), "hits", window=Window(2, 1, 1, 1))
     assert any(c.spec.hit != (42, 100, 0) for c in p.channels)
     assert not any("labels may not match" in w for w in p.warnings)
+
+
+@needs_library
+def test_mo100_two_report_times_give_the_same_weights():
+    """Evaluating only EOI and end of cooling (the fast default) gives exactly the
+    weights of a run over ISOTOPIA's full 101-point time grid."""
+    from isotopia_py.daughters import port_window
+    st = _run(16.0, 12.0)
+    p = xp.data_provenance(st, (43, 99, 1))
+    full = xp.MatrixSolver(st, (43, 99, 1), port_window(st))        # all 101 times
+    _, sens = xp.sensitivities(full, full.channels())
+    by_spec = {c.spec: c for c in p.channels}
+    for spec, s in sens.items():
+        assert by_spec[spec].weight[p.eoi] == pytest.approx(abs(s[full.eoi]), rel=1e-9, abs=1e-12)
+        assert by_spec[spec].weight[-1] == pytest.approx(abs(s[-1]), rel=1e-9, abs=1e-12)

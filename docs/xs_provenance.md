@@ -92,9 +92,10 @@ from the library files too, so they keep passing after an update.
 - Only residual-production cross sections are labelled. The burnup (non-elastic) cross
   section and decay data are not.
 - Natural-element targets are not supported yet.
-- The weights come from rerunning the solver once per channel and direction, so labelling
-  costs about two extra irradiations per channel (about 10 s per route for p + Mo-100
-  with double hitting). The `"port"` solver reruns on a copy of the State, so the main
+- The weights come from rerunning the solver once per channel and direction. The matrix
+  solvers are evaluated only at end of irradiation and end of cooling, which changes no
+  number (the matrix exponential is exact at any time) and keeps labelling cheap: about
+  0.2 s per route for p + Mo-100 with double hitting, less than the main run (0.3 s). The `"port"` solver reruns on a copy of the State, so the main
   run's results are never changed.
 - Weights are a linear measure. They describe how much the DI depends on each channel near
   the computed result, not what happens for large changes.
@@ -105,7 +106,7 @@ from the library files too, so they keep passing after an update.
 ## Files
 
 - `isotopia_py/xs_provenance.py`: the module (self-contained).
-- `tests/test_xs_provenance.py`: 20 tests (made-up files for the rules; p + Mo-100 on the
+- `tests/test_xs_provenance.py`: 21 tests (made-up files for the rules; p + Mo-100 on the
   real library, with expectations read from the library files).
 - `scripts/xs_provenance_example.py`: p + Mo-100 → Tc-99m at two energy windows.
 - `scripts/survey_xs_sources.py`: CSV of which library files are IAEA evaluations, and over
