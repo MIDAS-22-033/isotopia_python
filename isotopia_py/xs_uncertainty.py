@@ -261,6 +261,72 @@ def _on_grid(Elib: np.ndarray, ylib: np.ndarray, E: np.ndarray) -> np.ndarray:
     return np.where(inside, np.interp(E, Elib, ylib), 0.0)
 
 
+@dataclass
+class SourceTags:
+    """A channel's cross section on the grid and the data source of every grid point.
+
+    Shared by load_channel (uncertainty) and xs_provenance (data-source labels), so both
+    apply the same rule.
+
+    Attributes
+    ----------
+    library : str
+        The file's 'library:' header line, "unknown" if absent.
+    has_dxs : bool
+        True if the file has a third (dxs) column.
+    sigma, dsigma : ndarray
+        Cross section and the file's dxs on the grid [mb]; dsigma is 0 without a dxs
+        column. Zero outside the file's energy range, as in the port.
+    evaluated : ndarray of bool
+        Grid points inside the range where the file gives dxs > 0.
+    source : ndarray of str
+        IAEA, IAEA-extended, TENDL or user at every grid point.
+    """
+
+    library: str
+    has_dxs: bool
+    sigma: np.ndarray
+    dsigma: np.ndarray
+    evaluated: np.ndarray
+    source: np.ndarray
+
+
+def source_tags(spec: ChannelSpec, E: np.ndarray) -> SourceTags:
+    """Read a channel's file and tag every grid energy with its data source.
+
+    The rule (write-up section 4.2), decided from the file alone, never from its name:
+    - user file ('xsfile' keyword)          -> user
+    - 3 columns, point where dxs > 0        -> IAEA (inside the evaluated range)
+    - 3 columns, point where dxs = 0        -> IAEA-extended (TENDL scaled to the IAEA
+                                               end point, manual Section 5.2)
+    - 2 columns                             -> TENDL
+
+    Parameters
+    ----------
+    spec : ChannelSpec
+    E : ndarray
+        Grid energies [MeV].
+    """
+    header, data = read_xs_file(spec.path)
+    library = header.get("library", "unknown")
+    Elib, xs = data[:, 0], data[:, 1]
+    has_dxs = data.shape[1] >= 3
+    sigma = _on_grid(Elib, xs, E)
+    if has_dxs:
+        dxs_grid = _on_grid(Elib, data[:, 2], E)
+        # dxs interpolates to a small nonzero value right next to the last evaluated
+        # point; treat a point as evaluated only if both bracketing library points are.
+        evaluated = _on_grid(Elib, (data[:, 2] > 0).astype(float), E) > 0.999
+        outside = USER if spec.user_file else IAEA_EXTENDED
+        source = np.where(evaluated, USER if spec.user_file else IAEA, outside)
+    else:
+        dxs_grid = np.zeros_like(sigma)
+        evaluated = np.zeros(sigma.shape, dtype=bool)
+        source = np.full(sigma.shape, USER if spec.user_file else TENDL)
+    return SourceTags(library, has_dxs, sigma, dxs_grid, evaluated,
+                      np.asarray(source, dtype=object))
+
+
 def load_channel(st, grid: RateGrid, spec: ChannelSpec, settings: Settings) -> XSChannel:
     """Cross section and 1-sigma uncertainty of one channel on the grid.
 
@@ -280,27 +346,11 @@ def load_channel(st, grid: RateGrid, spec: ChannelSpec, settings: Settings) -> X
     -------
     XSChannel
     """
-    header, data = read_xs_file(spec.path)
-    library = header.get("library", "unknown")
-    E = grid.energies
-    Elib, xs = data[:, 0], data[:, 1]
-    has_dxs = data.shape[1] >= 3
-    sigma = _on_grid(Elib, xs, E)
+    tags = source_tags(spec, grid.energies)
+    library, sigma, dxs_grid, evaluated, source = (tags.library, tags.sigma, tags.dsigma,
+                                                   tags.evaluated, tags.source)
+    has_dxs = tags.has_dxs
     warnings: list[str] = []
-
-    # --- Which points carry their own uncertainty? -----------------------------------
-    if has_dxs:
-        dxs_grid = _on_grid(Elib, data[:, 2], E)
-        # dxs interpolates to a small nonzero value right next to the last evaluated
-        # point; treat a point as evaluated only if both bracketing library points are.
-        evaluated = _on_grid(Elib, (data[:, 2] > 0).astype(float), E) > 0.999
-        outside = USER if spec.user_file else IAEA_EXTENDED
-        source = np.where(evaluated, USER if spec.user_file else IAEA, outside)
-    else:
-        dxs_grid = np.zeros_like(sigma)
-        evaluated = np.zeros(sigma.shape, dtype=bool)
-        source = np.full(sigma.shape, USER if spec.user_file else TENDL)
-    source = np.asarray(source, dtype=object)
 
     # --- Points without their own uncertainty get the TENDL default ------------------
     need_default = ~evaluated & (sigma > 0)
@@ -622,15 +672,7 @@ def di_uncertainty(st, di: Nuclide, solver: str | Solver = "port",
     if grid is None:
         grid = rate_grid(st)
         check_rate_grid(st, grid)           # raises if the weights do not match the port
-    name = solver if isinstance(solver, str) else type(solver).__name__
-    if solver == "port":
-        solver = PortSolver(st, di)
-    elif solver == "matrix":
-        solver = MatrixSolver(st, di)
-    elif solver == "hits":
-        if window is None:
-            raise ValueError("solver='hits' needs window=daughters.Window(...)")
-        solver = MatrixSolver(st, di, window)
+    name, solver = make_solver(st, di, solver, window)
 
     # --- Rates of the channels that can feed the DI, with their uncertainties ---------
     specs = solver.channels()
@@ -639,14 +681,7 @@ def di_uncertainty(st, di: Nuclide, solver: str | Solver = "port",
     lower_bound = any("LOWER BOUND" in w for w in warnings)
 
     # --- Sensitivities by central finite differences -----------------------------------
-    # s_c = [N(R_c(1+h)) - N(R_c(1-h))] / (2 h N): the % change of N per % change of R_c.
-    N0 = solver.di_atoms({})
-    h = settings.fd_step
-    sens: dict[ChannelSpec, np.ndarray] = {}
-    with np.errstate(invalid="ignore", divide="ignore"):
-        for s in specs:
-            up, down = solver.di_atoms({s: 1 + h}), solver.di_atoms({s: 1 - h})
-            sens[s] = np.where(N0 > 0, (up - down) / (2 * h * N0), 0.0)
+    N0, sens = sensitivities(solver, specs, settings.fd_step)
 
     # --- Combine: (dN/N)^2 = sum_c sum_c' s_c s_c' rho_cc' r_c r_c' ---------------------
     r = np.array([rates[s].rel for s in specs])                   # dR/R per channel
@@ -670,11 +705,44 @@ def di_uncertainty(st, di: Nuclide, solver: str | Solver = "port",
     if not specs or N0[e] <= 0:
         warnings.append(f"{_label(di)}: not produced in this route; no uncertainty computed")
 
-    target = st.targetnuclide.strip()
-    route = (f"{PARSYM[st.k0]} + {target}, {float(st.Ebeam):g} -> {float(st.Eback):g} MeV"
-             if st.k0 > 1 else f"{PARSYM[st.k0]} + {target}")
-    return DIUncertainty(route, di, name, solver.times, e, N0, rel, results, share,
+    return DIUncertainty(route_name(st), di, name, solver.times, e, N0, rel, results, share,
                          settings, warnings, lower_bound)
+
+
+def make_solver(st, di: Nuclide, solver: str | Solver, window: Window | None = None):
+    """Return (name, Solver) for solver = "port", "matrix", "hits" or a Solver object."""
+    name = solver if isinstance(solver, str) else type(solver).__name__
+    if solver == "port":
+        solver = PortSolver(st, di)
+    elif solver == "matrix":
+        solver = MatrixSolver(st, di)
+    elif solver == "hits":
+        if window is None:
+            raise ValueError("solver='hits' needs window=daughters.Window(...)")
+        solver = MatrixSolver(st, di, window)
+    return name, solver
+
+
+def sensitivities(solver: Solver, specs: list[ChannelSpec], h: float):
+    """DI atoms N0 at the solver's times, and s_c(t) = dlnN/dlnR_c for every channel.
+
+    Central finite differences: s_c = [N(R_c(1+h)) - N(R_c(1-h))] / (2 h N), the %
+    change of N per % change of R_c (0 where N = 0).
+    """
+    N0 = solver.di_atoms({})
+    sens: dict[ChannelSpec, np.ndarray] = {}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for s in specs:
+            up, down = solver.di_atoms({s: 1 + h}), solver.di_atoms({s: 1 - h})
+            sens[s] = np.where(N0 > 0, (up - down) / (2 * h * N0), 0.0)
+    return N0, sens
+
+
+def route_name(st) -> str:
+    """Route description, e.g. "p + Mo100, 16 -> 12 MeV" (no energies for n and gamma)."""
+    target = st.targetnuclide.strip()
+    return (f"{PARSYM[st.k0]} + {target}, {float(st.Ebeam):g} -> {float(st.Eback):g} MeV"
+            if st.k0 > 1 else f"{PARSYM[st.k0]} + {target}")
 
 
 # =====================================================================================
@@ -707,8 +775,8 @@ def report(res: DIUncertainty) -> str:
 
     # Ranking table. Sensitivity = % change of the DI per % change of that rate; for
     # production channels it is close to the channel's share of the DI.
-    lines += ["", f"  {'Channel':28s}{'Source':15s}{'dR/R':>8s}{'Sens. EOI':>11s}"
-                  f"{'Var. EOI':>10s}{'Sens. cooled':>14s}{'Var. cooled':>13s}"]
+    lines += ["", (f"  {'Channel':28s}{'Source':15s}{'dR/R':>8s}{'Sens. EOI':>11s}"
+                   f"{'Var. EOI':>10s}{'Sens. cooled':>14s}{'Var. cooled':>13s}")]
     shown = [c for c in res.channels
              if max(abs(c.sensitivity[e]), abs(c.sensitivity[end])) >= 1e-4]
     for c in shown:

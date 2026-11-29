@@ -1,0 +1,97 @@
+# Cross-section data sources behind a result (`xs_provenance.py`)
+
+Extension 6 (Abby). Not in the Fortran. This labels, for one route and one desired
+isotope (DI), which kind of cross-section data the result rests on. It gives **no
+uncertainty value**. Anyone reading a result can see whether it comes from evaluated
+measurements or from a model calculation.
+
+## Quick start
+
+```python
+from isotopia_py.run import run
+from isotopia_py.xs_provenance import data_provenance, report_provenance, compare_provenance
+
+st = run(input_lines, out=out, outdir=outdir)            # the normal port run
+p = data_provenance(st, (43, 99, 1), solver="port")     # Tc-99m; or "matrix", "hits"
+print(report_provenance(p))
+print(compare_provenance(p_route_a, p_route_b))         # fixed sentence for two routes
+```
+
+`python scripts/xs_provenance_example.py [--solver port|matrix|hits]` runs p + Mo-100 → Tc-99m
+at 16→12 MeV and at 70→50 MeV.
+
+## The four labels
+
+| Label | What it means | How it is recognised (from the file, never its name) |
+|---|---|---|
+| IAEA | IAEA recommended cross section: Padé fit to selected, corrected measurements, no nuclear model (about 150 medical reactions) | 3-column file (`E xs dxs`), energy points where dxs > 0 |
+| IAEA-extended | Same file outside the evaluated energy range: TENDL scaled to meet the IAEA curve at its first or last point (manual Section 5.2) | same file, points where dxs = 0 |
+| TENDL | TENDL nuclear-model (TALYS) calculation | 2-column file (`E xs`) |
+| user | A file given with the `xsfile` keyword | the keyword |
+
+ISOTOPIA prefers the IAEA evaluation wherever one exists. The manual says that a global
+library is not always the best description of an individual channel (Section 5.2), and
+that the IAEA database remains indispensable for the channels it covers (Section 8). The
+labels say where the data come from. They do not say how far any cross section may be off.
+
+## How the shares are computed
+
+1. **Channels.** The chosen solver lists every channel whose product is the DI or can decay or
+   react into it. That is the same list `xs_uncertainty.py` uses (port, matrix, or matrix
+   with double hitting).
+2. **One channel.** The rate is a sum over the energy grid, R = scale · Σ w_k σ_k
+   (manual Eq. 4.20; Eq. 4.11 for neutrons and photons). Each term is credited to the source
+   of its energy point. The output is the share of the channel's rate per source, over the
+   beam energies actually used.
+3. **The route.** Channels are weighted by |s_c|, with s_c = ∂ln N / ∂ln R_c (the % change
+   of the DI amount per % change of that rate). The weights come from finite differences
+   through the solver. For a channel that makes the DI directly, s_c is close to its
+   fraction of the DI atoms. Shares are given at end of irradiation and after cooling,
+   because decay feeding (e.g. Mo-99 → Tc-99m) matters more after cooling.
+
+## Comparison sentences (fixed rules)
+
+The main source of a route is the one with the largest share. The rules are applied in order:
+
+| Situation | Sentence |
+|---|---|
+| a route does not make the DI | says so, no comparison |
+| both mainly IAEA | both rest mainly on IAEA recommended data, which ISOTOPIA prefers where it exists |
+| same main source otherwise | both rest mainly on the same kind of data; not checked against measurements here |
+| different main sources | names both; part of the yield difference may come from the kinds of data rather than the routes |
+
+The same data situation always gives the same words.
+
+## How this ages with a new library
+
+Nothing about the library is written into the code. The labels are read from the installed
+files at run time: the `library:` header line, the number of columns, and where dxs > 0. With
+a new TENDL or IAEA release, a channel that gains an IAEA evaluation (or a wider evaluated
+range) is relabelled automatically. Every report prints the `library:` lines it read, so a
+result can always be traced to its library version. The tests derive their expectations
+from the library files too, so they keep passing after an update.
+
+## Assumptions and limitations
+
+- The IAEA evaluated range is taken as the points where the file gives dxs > 0. This relies
+  on ISOTOPIA writing dxs = 0 for its TENDL extension (manual Section 5.3 example file).
+- Only residual-production cross sections are labelled. The burnup (non-elastic) cross
+  section and decay data are not.
+- Natural-element targets are not supported yet (same limit as `xs_uncertainty.py`).
+- Weights are a linear measure. They describe how much the DI depends on each channel near
+  the computed result, not what happens for large changes.
+- The output always ends with the note: *The DI yield depends directly on these cross
+  sections. If better cross-section data exist for your application, supply them with the
+  xsfile keyword and rerun.*
+
+## Files
+
+- `isotopia_py/xs_provenance.py`: new module.
+- `isotopia_py/xs_uncertainty.py`: the per-point tagging, solver choice and finite
+  differences were moved into the shared functions `source_tags`, `make_solver`,
+  `sensitivities` and `route_name`. Results are unchanged (all 14 existing tests pass,
+  and the example still gives 4.55%).
+- `tests/test_xs_provenance.py`: 15 tests.
+- `scripts/xs_provenance_example.py`: the example.
+
+No module outside Extension 6 was edited.
