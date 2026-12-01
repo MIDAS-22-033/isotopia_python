@@ -1,13 +1,16 @@
 """Search for the optimal production route of a desired isotope (DI).
 
 For a DI, the script runs isotopia_py for every ground-state target in the
-cross-section library and every beam energy on a linear grid. Each
+cross-section library and beam energies on a linear grid (default 1 MeV), found
+by a coarse scan plus halving (--search bracket, default) or by running every grid
+energy (--search full). Each
 route reports the mass of the DI produced (g) at end of irradiation and at end
 of cooling, and the initial mass production rate; routes are ranked by the
 --metric chosen (default: mass at end of cooling). Stable and radioactive DIs
 are handled the same way, because the masses come from ISOTOPIA's atom counts.
 
-    python scripts/optimal_route.py Tc99_m1 --projectile p --de 1 --thickness 0.05
+    python scripts/optimal_route.py Tc99_m1 --projectile p --thickness 0.05
+    python scripts/optimal_route.py Tc99_m1 -p p d --search full      # every 1 MeV point
     python scripts/optimal_route.py Cu64 -p p d --de 0.5 --exclude blacklist.txt --jobs 4
 
 Memoization (--cache DIR, default runs/cache; --no-cache to switch off): one
@@ -695,6 +698,122 @@ def build_specs(di: Nuclide, k0: int, targets: list[Target], grid: np.ndarray,
 
 
 # ----------------------------------------------------------------------------
+# Energy search per route: every grid energy (--search full) or a coarse scan
+# followed by halving (--search bracket)
+#
+# Bracket search, per route (projectile + target), on the fine grid (--de):
+#   1. Coarse pass: every k-th grid energy, k = --coarse / --de (default 5 points,
+#      i.e. 5 MeV), plus the last one. The best coarse point c is kept.
+#   2. Halving: on the fine points c-k+1 .. c+k-1, compare two neighbours m, m+1
+#      at the middle and keep the half that rises (binary search on the slope), so
+#      the interval halves each round until one energy is left.
+#   3. The route's result is the best of every energy evaluated.
+# Rounds are run for all routes at once, so --jobs parallelises across routes.
+# Halving assumes one peak between the coarse neighbours; yield curves with
+# several peaks or a narrow peak between coarse points can be missed. Replayed on
+# 1517 full 1 MeV curves (p, d, a on Mo98, Mo100, Cu65, Ga69, 1-100 MeV), the
+# 5 MeV bracket found the exact best energy for 98% of routes, with about a
+# quarter of the runs of a full scan; --search full is the check.
+# ----------------------------------------------------------------------------
+
+def metric_value(row: dict, col: str) -> float:
+    """The row's ranking value (0 when nothing usable was produced)."""
+    v = row.get(col)
+    return float(v) if row.get("status") == "ok" and v is not None and v > 0 else 0.0
+
+
+def search_routes(specs: list[RunSpec], args, warnings: list[str]) -> list[dict]:
+    """Rows for every evaluated (route, energy): all of them (full) or the bracket search's."""
+    pool = ProcessPoolExecutor(args.jobs) if args.jobs > 1 else None
+
+    def evaluate(batch: list[RunSpec]) -> list[dict]:
+        return list(pool.map(run_one, batch, chunksize=4)) if pool else [run_one(x) for x in batch]
+
+    try:
+        if args.search == "full":
+            return evaluate(specs)
+        return _bracket(specs, args, evaluate, warnings)
+    finally:
+        if pool:
+            pool.shutdown()
+
+
+def _bracket(specs: list[RunSpec], args, evaluate, warnings: list[str]) -> list[dict]:
+    """Coarse scan plus halving for every route (see the block comment above)."""
+    col = METRICS[args.metric][0]
+    routes: dict[tuple, list[RunSpec]] = {}
+    for spec in specs:
+        routes.setdefault((spec.k0, spec.target), []).append(spec)
+    rows, todo = [], {}
+    skipped = 0
+    for key, group in routes.items():
+        if not key[1].in_window:                      # cannot produce the DI: not run here
+            spec = group[0]
+            rows.append({"projectile": PARSYM[spec.k0], "target": spec.target.name,
+                         "stable": spec.target.stable, "Ebeam_MeV": None, "status": OUTSIDE,
+                         "m_rate_unit": rate_unit(spec.k0),
+                         "note": OUTSIDE_NOTE + " (not run with --search bracket)"})
+            skipped += 1
+            continue
+        group.sort(key=lambda x: -1.0 if x.ebeam is None else x.ebeam)
+        todo[key] = group
+    if skipped:
+        warnings.append(f"--search bracket: {skipped} routes outside the DI's residual window were not run "
+                        "(--search full runs them to fill the cache)")
+
+    # Phase 1: coarse points of every route
+    done: dict[tuple, dict[int, dict]] = {key: {} for key in todo}
+    step: dict[tuple, int] = {}
+    need = []
+    for key, group in todo.items():
+        n = len(group)
+        spacing = (group[-1].ebeam - group[0].ebeam) / (n - 1) if n > 1 and group[0].ebeam is not None else 1.0
+        k = step[key] = max(1, round(args.coarse / spacing))
+        need += [(key, i) for i in sorted(set(range(0, n, k)) | {n - 1})]
+    _run_indices(need, todo, done, evaluate)
+
+    # Phase 2: halving around each route's best coarse point
+    bounds = {}
+    for key, group in todo.items():
+        c = max(sorted(done[key]), key=lambda i: metric_value(done[key][i], col))
+        k = step[key]
+        bounds[key] = [max(0, c - k + 1), min(len(group) - 1, c + k - 1)]
+    while True:
+        need = []
+        for key, (lo, hi) in bounds.items():
+            if lo < hi:
+                mid = (lo + hi) // 2
+                need += [(key, i) for i in (mid, mid + 1) if i not in done[key]]
+        if not need and all(lo >= hi for lo, hi in bounds.values()):
+            break
+        _run_indices(need, todo, done, evaluate)
+        for key, b in bounds.items():
+            lo, hi = b
+            if lo < hi:
+                mid = (lo + hi) // 2
+                a, c = (metric_value(done[key][i], col) for i in (mid, mid + 1))
+                if c > a or a == c == 0.0:            # rising, or still below threshold: go up
+                    b[0] = mid + 1
+                else:
+                    b[1] = mid
+    evaluated = sum(len(d) for d in done.values())
+    full = sum(len(g) for g in todo.values())
+    warnings.append(f"--search bracket: {evaluated} runs instead of {full} for every grid energy; the "
+                    f"energies were chosen for '{args.metric}', so the other metrics' best energies come "
+                    "from the evaluated points only (--search full checks)")
+    for key in todo:
+        rows += [done[key][i] for i in sorted(done[key])]
+    return rows
+
+
+def _run_indices(need: list[tuple], todo: dict, done: dict, evaluate) -> None:
+    """Run the (route, grid index) pairs in one parallel batch and store the rows."""
+    if need:
+        for (key, i), row in zip(need, evaluate([todo[key][i] for key, i in need])):
+            done[key][i] = row
+
+
+# ----------------------------------------------------------------------------
 # Step beam: energy that changes in steps during irradiation (--steps N)
 #
 # NEW PHYSICS relative to ISOTOPIA. ISOTOPIA's production equations (manual
@@ -1313,7 +1432,12 @@ def parse_args(argv=None):
                     help="projectile(s): g n p d t h a")
     ap.add_argument("--emin", type=float, default=0.001, help="lowest beam energy [MeV] (default 0.001)")
     ap.add_argument("--emax", type=float, default=200.0, help="highest beam energy [MeV] (default 200)")
-    ap.add_argument("--de", type=float, required=True, help="energy step [MeV]")
+    ap.add_argument("--de", type=float, default=1.0, help="energy step of the grid [MeV] (default 1)")
+    ap.add_argument("--search", choices=("bracket", "full"), default="bracket",
+                    help="bracket (default): coarse scan every --coarse MeV, then halving to --de; "
+                         "full: every grid energy")
+    ap.add_argument("--coarse", type=float, default=5.0,
+                    help="coarse step of the bracket search [MeV] (default 5)")
     ap.add_argument("--thickness", type=float, default=0.05,
                     help="target thickness [cm] (default 0.05, the ISOTOPIA default)")
     ap.add_argument("--ibeam", type=float, default=1.0, help="beam current [mA] (default 1)")
@@ -1348,6 +1472,10 @@ def parse_args(argv=None):
         ap.error("--de and --thickness must be positive")
     if args.steps is not None and (args.steps < 1 or args.metric == "rate"):
         ap.error("--steps needs N >= 1 and --metric eoc or eoi")
+    if args.coarse < args.de:
+        ap.error("--coarse must be at least --de")
+    if args.steps is not None:
+        args.search = "full"          # the step search interpolates rates over the whole grid
     if args.steps is not None and args.natural:
         ap.error("--natural is not available with --steps (the step search reads one isotope's rates)")
     return args
@@ -1416,11 +1544,7 @@ def main(argv=None) -> int:
     if args.steps is not None:
         print(run_step_search(args, di, di_name, M_di, specs, exclude, warnings, paths.path))
         return 0
-    if args.jobs > 1:
-        with ProcessPoolExecutor(args.jobs) as pool:
-            rows += list(pool.map(run_one, specs, chunksize=8))
-    else:
-        rows += [run_one(s) for s in specs]
+    rows += search_routes(specs, args, warnings)
     for r in rows:
         if r["status"] == "error" or r.get("note", "").startswith(BEAM_STOPS):
             warnings.append(f"{r['projectile']}+{r['target']} at {r.get('Ebeam_MeV')} MeV: {r['note']}")

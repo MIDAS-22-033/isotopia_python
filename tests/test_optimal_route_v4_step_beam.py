@@ -677,3 +677,78 @@ def test_natural_route_row(tmp_path):
     g_per_atom = M / float(opt.AVOGADRO)                      # as in opt.mass_outputs
     assert row["m_EOC_g"] == float(st.Nisonat[(43, 99, 1)][opt.eoc_index(st)]) * g_per_atom
     assert row["Eback_MeV"] == float(st.Eback)
+
+
+# ---------------------------------------------------------------- energy search (--search)
+
+def _fake_routes(monkeypatch, curves: dict, grid=range(1, 101)):
+    """Specs for synthetic routes and a run_one that reads yield(E) from `curves`;
+    returns (specs, list of evaluated (target, E))."""
+    calls = []
+
+    def fake_run_one(spec):
+        calls.append((spec.target.name, spec.ebeam))
+        v = curves[spec.target.name](spec.ebeam)
+        return {"projectile": "p", "target": spec.target.name, "Ebeam_MeV": spec.ebeam,
+                "m_EOC_g": v, "status": "ok" if v > 0 else "not_produced", "note": ""}
+
+    monkeypatch.setattr(opt, "run_one", fake_run_one)
+    specs = [opt.RunSpec((43, 99, 1), 2, opt.Target(Z, A, True, in_window=Z != 1), float(e), None, [])
+             for Z, A, name in ((42, 100, "Mo100"), (42, 98, "Mo98"), (1, 1, "H1")) if name in curves
+             for e in grid]
+    return specs, calls
+
+
+def _args(**kw):
+    import types
+    return types.SimpleNamespace(**{"search": "bracket", "coarse": 5.0, "metric": "eoc", "jobs": 1, **kw})
+
+
+def _best(rows, target):
+    r = max((r for r in rows if r["target"] == target), key=lambda r: opt.metric_value(r, "m_EOC_g"))
+    return r["Ebeam_MeV"]
+
+
+def test_bracket_finds_single_peak_with_fewer_runs(monkeypatch):
+    curves = {"Mo100": lambda e: max(0.0, 1e-6 * (1 - ((e - 37) / 30) ** 2))}   # one peak at 37 MeV
+    specs, calls = _fake_routes(monkeypatch, curves)
+    rows = opt.search_routes(specs, _args(), [])
+    assert _best(rows, "Mo100") == 37.0
+    assert len(calls) == len(set(calls)) < 30                   # each energy once; vs 100 for full
+
+
+def test_bracket_coarse_pass_picks_the_higher_of_two_peaks(monkeypatch):
+    """Halving alone would climb the first peak (20 MeV); the 5 MeV coarse pass sees
+    that the second (63 MeV) is higher and halving refines around it."""
+    def two_peaks(e):
+        return 1e-6 * np.exp(-((e - 20) / 6) ** 2) + 2e-6 * np.exp(-((e - 63) / 8) ** 2)
+    specs, _ = _fake_routes(monkeypatch, {"Mo100": two_peaks})
+    assert _best(opt.search_routes(specs, _args(), []), "Mo100") == 63.0
+
+
+def test_bracket_handles_threshold_and_outside_window(monkeypatch):
+    """Zero yield below a 30 MeV threshold does not stop the search; a route outside
+    the residual window is listed but never run."""
+    curves = {"Mo98": lambda e: 0.0 if e < 30 else 1e-7 * np.exp(-((e - 44) / 10) ** 2),
+              "H1": lambda e: 0.0}
+    specs, calls = _fake_routes(monkeypatch, curves)
+    warnings: list[str] = []
+    rows = opt.search_routes(specs, _args(), warnings)
+    assert _best(rows, "Mo98") == 44.0
+    assert not [c for c in calls if c[0] == "H1"]
+    assert [r["status"] for r in rows if r["target"] == "H1"] == [opt.OUTSIDE]
+    assert any("instead of" in w for w in warnings)
+
+
+def test_full_search_evaluates_every_energy(monkeypatch):
+    specs, calls = _fake_routes(monkeypatch, {"Mo100": lambda e: 1e-6})
+    rows = opt.search_routes(specs, _args(search="full"), [])
+    assert len(rows) == len(calls) == 100
+
+
+def test_search_defaults_and_steps_use_full_grid():
+    a = opt.parse_args(["Tc99_m1", "-p", "p"])
+    assert (a.de, a.search, a.coarse) == (1.0, "bracket", 5.0)
+    assert opt.parse_args(["Tc99_m1", "-p", "p", "--steps", "2"]).search == "full"
+    with pytest.raises(SystemExit):
+        opt.parse_args(["Tc99_m1", "-p", "p", "--de", "2", "--coarse", "1"])
