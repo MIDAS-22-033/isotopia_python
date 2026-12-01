@@ -105,6 +105,46 @@ line `hits n` turns it off and gives the port's single-hit results;
 The first run of a target reads several thousand library tables (tens of seconds or
 more); later runs in the same process reuse them.
 
+**Missing cross sections are warnings**, except for the target itself. A target (or an
+isotope of a natural target) with no cross-section library stops the run
+(`state.MissingCrossSectionError`), as in the Fortran, since nothing can be calculated
+without it. Everything else is reported and the run goes on:
+
+- residual cross-section files that should be in the library but are not (an incomplete
+  isomer set, or a missing `residual/` directory), and a file given with `xsfile` that
+  does not exist (which the Fortran skipped silently): an `ISOTOPIA-warning` in
+  `isotopia.out` (and on stderr when the output is redirected), also kept in
+  `State.missing_xs`. Those products are left out of the results;
+- a layer with no cross sections: a warning in the main output in place of that layer's
+  production;
+- nuclides reached only by double hitting: reported in `missing_cross_sections.txt` (see
+  *Matrix solver*).
+
+Residual products the library simply does not list are not made, as in the Fortran.
+
+### Figures
+
+`scripts/plot_route.py` runs an input file and draws its figures (`isotopia_py/plots.py`):
+
+```bash
+python scripts/plot_route.py inputs/cu64_optimal.inp Cu64 --out runs/plots/cu64_optimal
+```
+
+| File | Shows |
+|---|---|
+| `mass_vs_irradiation_time.png` | grams of the desired isotope during one long irradiation and its net production rate; the peak, after which more beam time is a net loss (target burnup), and the time to 99 % of the peak |
+| `activity.png` | activity of the desired isotope, the largest contributors and the total, over the run's irradiation and cooling |
+| `layers.png` | the stack along the beam: layers and target, thicknesses, mean beam energy in and out, where the beam stops |
+| `decay_tree.png` | beam reactions and decays from the target to the desired isotope, and its own decay chain, as a branching tree (minor side paths pruned by how much they feed each step). Half-lives under 10 000 years are shown (`t1/2 = ...`); the desired isotope's decay chain ends at nuclides living longer than one day, which are treated as stable. Decay modes use their symbols (α, β⁻, EC/β⁺, IT); nuclides whose radiological hazard per decay (`hazard.nuclide`, team index) is High (≥ 6.5/10), Very high (≥ 8) or Severe (≥ 9) get an orange, red or dark-red outline and a ☢ line |
+| `decay_tree_scaled.png` | the same tree, each box and its text sized by the number of atoms of its nuclide at the end of irradiation (log scale over 6 decades below the most abundant product; the target is not scaled; all boxes have the same rounded shape) and stating it. A nuclide's amount includes every source, also routes not drawn on the tree |
+| `decay_tree.gif` | the scaled tree as an animation, five frames: 5 %, 50 % and 100 % of the irradiation, middle and end of cooling; below it, the desired isotope's mass over the run with a red line at the frame's time |
+| `figures_summary.txt` | the numbers behind the figures |
+
+For a product made directly, the peak is at t = ln(λ/R_T)/(λ − R_T), with λ its
+decay constant and R_T the target's burnup rate. With accelerator beams R_T is tiny, so
+the peak is many half-lives out and very flat: the 99 % time is the practical optimum.
+Figures need a single-isotope target.
+
 Nuclides are keyed `(Z, A, isomer)` with isomer `-1` = total, `0` = ground state,
 `1` = first isomer, `2` = second.
 

@@ -105,7 +105,8 @@ def layer_production(st: State, lines: list[str]) -> None:
     Output: the full ISOTOPIA output of each layer (isotopia.out, .act files, ...) in the
     folder ``layer<n>_<element>`` inside the output directory, and a summary at the end of the
     main output (output.layer_production_out). A layer whose data are missing (no abundance
-    file or no cross-section library for its isotopes) gets a warning instead of results.
+    file or no cross-section library for its isotopes) gets a warning instead of results,
+    and the run goes on.
 
     Parameters
     ----------
