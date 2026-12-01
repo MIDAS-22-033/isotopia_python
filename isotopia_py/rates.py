@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import numpy as np
 
 from . import srim, yandf
 from .constants import AMU, AVOGADRO, EMASS, PARMASS, PARSYM, PARZ, QELEM, nuc
-from .data import crosssections
+from .data import crosssections, missing_xs
 from .energyloss import RangeTable
 from .fortran import S, es, i, list_reals, locate, pol1, sexp, slog, spow
 from .state import IsotopiaError, State
@@ -428,6 +429,21 @@ def _reactionrates(st: State) -> None:
             st.reaction_rate[key] = projrate_density * ratesum * S(1e-27)
             if st.Leff > 0:
                 st.sacs[key] = ratesum / st.Leff
+
+    # Warn about residual cross sections that should be in the library but are not
+    # (Python addition; silent when the library is complete, so output still
+    # matches the Fortran).
+    st.missing_xs = missing_xs(st)
+    if st.missing_xs:
+        n = len(st.missing_xs)
+        lines = [" ISOTOPIA-warning: " + str(n) + " cross section file" + ("s are" if n > 1 else " is")
+                 + " missing for " + st.ptype0 + " + " + st.targetnuclide.rstrip()
+                 + "; these products are left out of the results:"]
+        lines += ["   " + m for m in st.missing_xs]
+        for line in lines:
+            st.write(line)
+        if st.out is not sys.stdout or not sys.stdout.isatty():
+            sys.stderr.write("\n".join(lines) + "\n")
 
     # Charged particles: output of stopping power
     if k0 > 1:

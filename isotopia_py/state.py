@@ -196,6 +196,7 @@ class State:
     rpexist: Defaulted = field(default_factory=lambda: Defaulted(False))
     Nisomer: Defaulted = field(default_factory=lambda: Defaulted(-1))   # keyed (Z, A)
     residual_listing: dict = field(default_factory=dict)
+    missing_xs: list = field(default_factory=list)   # warnings from data.missing_xs
 
     # Reaction rates
     Leff: np.float32 = S(0)
