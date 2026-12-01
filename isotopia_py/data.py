@@ -8,7 +8,7 @@ import numpy as np
 from . import yandf
 from .constants import DAYSEC, HOURSEC, MINUTESEC, NUMISO, PARA, PARSYM, YEARSEC, nuc
 from .fortran import S, endf_float, f, fixed_int, i, list_reals, slog, time_breakdown
-from .state import IsotopiaError, State
+from .state import IsotopiaError, MissingCrossSectionError, State
 
 
 # ----------------------------------------------------------------------------
@@ -280,6 +280,12 @@ def crosssections(st: State, iz: int, ia: int, is_: int) -> None:
         nucfile = "file.loc"
         csfile = override
         exists = os.path.exists(csfile)
+        # Not in the Fortran, which skips a missing xsfile silently: a cross section the
+        # user asked for must not vanish without a word.
+        if not exists:
+            raise MissingCrossSectionError(
+                f" ISOTOPIA-error: Cross section file given with xsfile {iz} {ia} does not"
+                f" exist: {csfile}")
     else:
         nucfile = PARSYM[k0] + "-" + st.nuclide + "-rp" + ZAstring + "." + st.libname
         csfile = st.xspath + "residual/" + nucfile

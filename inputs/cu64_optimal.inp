@@ -1,0 +1,11 @@
+projectile d
+element Ni
+mass 64
+Ebeam 16.2
+thickness 0.005
+Ibeam 0.1
+Tirrad 6 h
+Tcool 6 h
+layer 1 Al 0.0025
+layer 2 target
+layer 3 Au 0.05

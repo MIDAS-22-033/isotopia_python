@@ -12,7 +12,7 @@ from . import data
 from .constants import (NUMA, NUMISOM, NUMLINES, NUMZ, PARSYM, RHOTABLE, RHOTABLE_FORTRAN,
                         STOPPING_MODELS, nuc)
 from .fortran import S, ReadError, a, es, f, i, read_char, read_int, read_real, tab
-from .state import IsotopiaError, Layer, State
+from .state import IsotopiaError, Layer, MissingCrossSectionError, State
 
 LINELEN = 132
 
@@ -484,7 +484,7 @@ def checkfiles(st: State) -> None:
     mt = "MT003" if st.k0 == 1 else "MT005"
     pfile = st.xspath + "xs/" + PARSYM[st.k0] + "-" + st.nuclide + "-" + mt + "." + st.libname
     if not os.path.exists(pfile):
-        raise IsotopiaError(f" ISOTOPIA-error: Cross section file does not exist: {pfile}")
+        raise MissingCrossSectionError(f" ISOTOPIA-error: Cross section file does not exist: {pfile}")
     st.decaypath = st.path + "files/decay/"
     decayfile = st.decaypath + "z" + i(st.Ztarget, 3, 3)
     if not os.path.exists(decayfile):

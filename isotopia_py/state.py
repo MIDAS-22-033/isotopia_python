@@ -22,6 +22,16 @@ class IsotopiaError(RuntimeError):
     """A fatal input or data error; the Fortran prints a message and stops."""
 
 
+class MissingCrossSectionError(IsotopiaError):
+    """A cross section the run needs is not available: the run stops.
+
+    Raised for the target (and each isotope of a natural target), for a file given with
+    'xsfile', and for a layer. Not raised for residual products the library simply does
+    not list, nor for nuclides hit only by double hitting (those are reported instead,
+    see daughters.classify_no_data).
+    """
+
+
 class TimeArrays(dict):
     """Per-nuclide time series, zero until first written (Fortran sgl arrays)."""
 
