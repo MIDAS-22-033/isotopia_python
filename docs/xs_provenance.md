@@ -63,6 +63,31 @@ labels say where the data come from. They do not say how far any cross section m
    fraction of the DI atoms. Shares are given at end of irradiation and after cooling,
    because decay feeding (e.g. Mo-99 → Tc-99m) matters more after cooling.
 
+## Natural-element targets (`mass 0`)
+
+ISOTOPIA's natural result is the abundance-weighted sum of one run per isotope, every
+isotope seeing the natural material (manual Section 5; `natural.f90`, `kinetics.activities`).
+Each isotope run is therefore given that density explicitly, rho_nat × A / M_nat, so the
+labelling does not depend on the default density rule for enriched targets.
+
+`data_provenance` sees `mass 0` and calls `natural_provenance`, which:
+
+1. reruns each isotope of the element as its own target (`mass A`,
+   `rho = rho_nat × A / M_nat`, the rest of the input unchanged);
+2. labels each isotope run as above;
+3. gives isotope k the share c_k = a_k N_k / Σ_j a_j N_j of the DI (a_k abundance,
+   N_k DI atoms), and each of its channels the weight c_k × s_c, which is the sensitivity of
+   the natural DI amount to that rate;
+4. checks that Σ_k a_k N_k equals ISOTOPIA's natural total (`Nisonat`) to 10⁻⁵ and warns
+   otherwise.
+
+The report adds one line per time with each isotope's share of the DI. Cost: one extra run
+plus labelling per isotope, 2.4 s for natural Mo (seven isotopes).
+
+Example, p + natural Mo, 20 MeV, 0.05 cm, 1 mA, 1 d irradiation and cooling: the isotope runs
+add up to ISOTOPIA's natural Tc-99m to 4 × 10⁻⁷. Mo-100 makes 99.7% of the Tc-99m (IAEA data),
+Mo-98 0.3% (Mo-98 → Tc-99m, TENDL only).
+
 ## Comparison sentences (fixed rules)
 
 The main source of a route is the one with the largest share. The rules are applied in order:
@@ -91,7 +116,6 @@ from the library files too, so they keep passing after an update.
   on ISOTOPIA writing dxs = 0 for its TENDL extension (manual Section 5.3 example file).
 - Only residual-production cross sections are labelled. The burnup (non-elastic) cross
   section and decay data are not.
-- Natural-element targets are not supported yet.
 - The weights come from rerunning the solver once per channel and direction. The matrix
   solvers are evaluated only at end of irradiation and end of cooling, which changes no
   number (the matrix exponential is exact at any time) and keeps labelling cheap: about
@@ -106,7 +130,7 @@ from the library files too, so they keep passing after an update.
 ## Files
 
 - `isotopia_py/xs_provenance.py`: the module (self-contained).
-- `tests/test_xs_provenance.py`: 21 tests (made-up files for the rules; p + Mo-100 on the
+- `tests/test_xs_provenance.py`: 22 tests (made-up files for the rules; p + Mo-100 on the
   real library, with expectations read from the library files).
 - `scripts/xs_provenance_example.py`: p + Mo-100 → Tc-99m at two energy windows.
 - `scripts/survey_xs_sources.py`: CSV of which library files are IAEA evaluations, and over

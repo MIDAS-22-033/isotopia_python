@@ -42,6 +42,12 @@ version with no code change):
                     DI amount per % change of that rate, found by rerunning the solver with
                     one rate scaled (finite differences). For a channel that makes the DI
                     directly, s_c is close to its fraction of the DI atoms.
+5. Natural targets  ISOTOPIA's natural result is the abundance-weighted sum of one run per
+                    isotope, each isotope seeing the natural material (natural.f90,
+                    kinetics.activities; density rho_nat * A / M_nat). Each isotope is run
+                    and labelled on its own (steps 1-4), and the labels are combined with
+                    the isotope's share of the DI, c_k = a_k N_k / sum_j a_j N_j. A
+                    channel's weight for the natural target is c_k * s_c (natural_provenance).
 
 Units: energies MeV, cross sections mb in the files (converted with 1e-27 exactly where
 the port does), rates s^-1, times s, amounts atoms.
@@ -49,7 +55,9 @@ the port does), rates s^-1, times s, amounts atoms.
 from __future__ import annotations
 
 import copy
+import io
 import os
+import tempfile
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +75,8 @@ MB_TO_CM2 = 1e-27                 # the port's own conversion factor (rates.py)
 FD_STEP = 1e-4                    # relative rate change for the finite differences
 SELFCHECK_RTOL = 1e-3             # rebuilt rate vs the solver's rate
 MAIN_RUN_RTOL = 1e-6              # DI atoms of the "auto" solver vs the main run's
+NATURAL_RTOL = 1e-5               # sum of isotope runs vs ISOTOPIA's natural total (float32
+                                  # rounding; 4e-7 measured for p + natural Mo)
 
 # Data-source tags, attached to every energy point of every channel
 IAEA, IAEA_EXTENDED, TENDL, USER = "IAEA", "IAEA-extended", "TENDL", "user"
@@ -524,6 +534,11 @@ class Provenance:
     libraries : list of str
         Distinct 'library:' header lines of the files read.
     warnings : list of str
+    atoms : ndarray
+        DI atoms at `times` from the labelled calculation.
+    isotopes : dict of str to ndarray
+        Natural targets only: each isotope's share of the DI at `times`, e.g.
+        {"Mo100": array([0.999, 0.999]), ...}; empty for a single-isotope target.
     """
 
     route: str
@@ -535,6 +550,8 @@ class Provenance:
     share: list[dict[str, float]]
     libraries: list[str]
     warnings: list[str] = field(default_factory=list)
+    atoms: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    isotopes: dict[str, np.ndarray] = field(default_factory=dict)
 
     def main(self, t: int) -> str | None:
         """Source with the largest share at time index t; None if the DI is not made."""
@@ -570,7 +587,11 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "auto",
     Returns
     -------
     Provenance
+
+    A natural target ('mass 0') is labelled isotope by isotope (natural_provenance).
     """
+    if getattr(st, "flagnatural", False):
+        return natural_provenance(st, di, solver, window, fd_step)
     if grid is None:
         grid = rate_grid(st)
         check_rate_grid(st, grid)           # raises if the weights do not match the port
@@ -607,7 +628,93 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "auto",
         warnings.append(f"{_label(di)}: not produced in this route; no data sources to label")
     libraries = sorted({c.library for c in channels})
     return Provenance(route_name(st), di, name, solver.times, solver.eoi, channels, share,
-                      libraries, warnings)
+                      libraries, warnings, atoms=np.asarray(N0, dtype=float))
+
+
+def natural_provenance(st, di: Nuclide, solver: str | Solver = "auto",
+                       window: Window | None = None, fd_step: float = FD_STEP) -> Provenance:
+    """Data sources behind the DI for a natural-element target ('mass 0').
+
+    ISOTOPIA's natural result is N_nat = sum_k a_k N_k: one run per isotope k with
+    abundance a_k (files/abundance), every isotope seeing the natural material, i.e.
+    density rho_nat * A_k / M_nat (natural.f90, kinetics.activities). The density is
+    passed explicitly ('rho'), so this holds on any branch, whatever density rule
+    enriched targets use by default. Each isotope is rerun as its own single-isotope
+    target with that density, labelled with data_provenance, and the
+    labels are combined at end of irradiation and end of cooling:
+
+        c_k = a_k N_k / sum_j a_j N_j      (isotope k's share of the DI)
+        weight of channel c on isotope k = c_k * s_c     (= dlnN_nat / dlnR_c)
+
+    The sum of the isotope runs is checked against ISOTOPIA's natural total
+    (st.Nisonat); a difference above NATURAL_RTOL is a warning.
+
+    Parameters
+    ----------
+    st : State
+        Port state after a natural-target run.
+    di, solver, window, fd_step
+        As in data_provenance; applied to every isotope run.
+
+    Returns
+    -------
+    Provenance
+        Two times (EOI, end of cooling); `isotopes` holds c_k.
+    """
+    from .run import run
+
+    # --- Input of each isotope run: the natural input with mass A and the matched density
+    rho_nat, M_nat = float(st.rho_target), float(st.molar_mass())
+    base = [ln.strip() for ln in st.inline
+            if ln.strip() and ln.split()[0] not in ("mass", "rho")]
+    eoi_nat = np.asarray(st.Tgrid[: NUMTIME + 1], dtype=float)[[st.Ntime, NUMTIME]]
+
+    # --- Run and label every isotope (an isotope that makes no DI is left out)
+    parts: list[tuple[str, float, Provenance]] = []
+    warnings: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for k in range(1, st.isonum + 1):
+            A, ab = int(st.isotope[k]), float(st.abun[k])
+            name = f"{nuc(st.Ztarget).strip()}{A}"
+            lines = base + [f"mass {A}", f"rho {rho_nat * A / M_nat!r}"]
+            sub = run(lines, out=io.StringIO(), outdir=tempfile.mkdtemp(dir=tmp))
+            p = data_provenance(sub, di, solver, window, fd_step=fd_step)
+            warnings += [f"{name}: {w}" for w in p.warnings if "not produced" not in w]
+            if p.atoms.size and p.atoms[p.eoi] > 0:
+                parts.append((name, ab, p))
+
+    # --- Each isotope's DI at the two report times, and its share c_k of the total
+    def at_report(p: Provenance, x):
+        """x at (EOI, end of cooling) of p's own time grid."""
+        return np.asarray(x, dtype=float)[[p.eoi, len(p.times) - 1]]
+
+    contrib = {name: ab * at_report(p, p.atoms) for name, ab, p in parts}
+    total = sum(contrib.values()) if contrib else np.zeros(2)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        c = {name: np.where(total > 0, v / total, 0.0) for name, v in contrib.items()}
+
+    # --- Channels of all isotopes, weights scaled by the isotope's share --------------
+    channels = [ChannelSource(ch.spec, ch.library, ch.share, c[name] * at_report(p, ch.weight))
+                for name, _, p in parts for ch in p.channels]
+    channels.sort(key=lambda ch: -ch.weight[0])
+    share = []
+    for t in range(2):
+        wsum = sum(ch.weight[t] for ch in channels)
+        share.append({src: (sum(ch.weight[t] * ch.share[src] for ch in channels) / wsum
+                            if wsum > 0 else 0.0) for src in SOURCES})
+
+    # --- Check against ISOTOPIA's own natural total -----------------------------------
+    natural = np.asarray(st.Nisonat[port_key(st, di)][: NUMTIME + 1], dtype=float)
+    natural = natural[[st.Ntime, NUMTIME]]
+    if not np.allclose(total, natural, rtol=NATURAL_RTOL, atol=0.0):
+        warnings.append(f"{_label(di)}: isotope runs add up to {total[0]:.6e} atoms at EOI, "
+                        f"ISOTOPIA's natural run gives {natural[0]:.6e}; labels may not match")
+    if not parts:
+        warnings.append(f"{_label(di)}: not produced in this route; no data sources to label")
+    solver_name = parts[0][2].solver if parts else str(solver)
+    return Provenance(route_name(st), di, solver_name, eoi_nat, 0, channels, share,
+                      sorted({ch.library for ch in channels}), warnings,
+                      atoms=total, isotopes=c)
 
 
 # =====================================================================================
@@ -615,8 +722,9 @@ def data_provenance(st, di: Nuclide, solver: str | Solver = "auto",
 # =====================================================================================
 
 def _shares(share: dict[str, float]) -> str:
-    """'IAEA 98% | IAEA-extended 2%', sources below 0.05% left out."""
-    return " | ".join(f"{s} {100 * v:.0f}%" for s, v in share.items() if v >= 5e-4) or "none"
+    """'IAEA 98% | TENDL 0.3%': whole percent from 1%, one decimal below, under 0.05% left out."""
+    return " | ".join(f"{s} {100 * v:.0f}%" if v >= 0.01 else f"{s} {100 * v:.1f}%"
+                      for s, v in share.items() if v >= 5e-4) or "none"
 
 
 def report_provenance(p: Provenance) -> str:
@@ -627,6 +735,14 @@ def report_provenance(p: Provenance) -> str:
         f"  Libraries read: {', '.join(p.libraries) or 'none'}",
         f"  At EOI:        {_shares(p.share[e])}",
         f"  After cooling: {_shares(p.share[end])}",
+    ]
+    if p.isotopes:
+        # Natural target: which isotopes make the DI (c_k, see natural_provenance)
+        lines += [f"  Isotopes making {_label(p.di)}, at EOI:        "
+                  + _shares({k: v[e] for k, v in p.isotopes.items()}),
+                  f"  Isotopes making {_label(p.di)}, after cooling: "
+                  + _shares({k: v[end] for k, v in p.isotopes.items()})]
+    lines += [
         "",
         (f"  {'Channel':28s}{'Data source over the beam energies':42s}"
          f"{'Weight EOI':>11s}{'Weight cooled':>15s}"),
@@ -683,7 +799,8 @@ def compare_provenance(a: Provenance, b: Provenance, when: str = "eoi") -> str:
 
 def route_name(st) -> str:
     """Route description, e.g. "p + Mo100, 16 -> 12 MeV" (no energies for n and gamma)."""
-    target = st.targetnuclide.strip()
+    target = (f"{nuc(st.Ztarget).strip()}_nat" if getattr(st, "flagnatural", False)
+              else st.targetnuclide.strip())
     return (f"{PARSYM[st.k0]} + {target}, {float(st.Ebeam):g} -> {float(st.Eback):g} MeV"
             if st.k0 > 1 else f"{PARSYM[st.k0]} + {target}")
 

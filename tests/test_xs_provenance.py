@@ -320,3 +320,28 @@ def test_mo100_two_report_times_give_the_same_weights():
     for spec, s in sens.items():
         assert by_spec[spec].weight[p.eoi] == pytest.approx(abs(s[full.eoi]), rel=1e-9, abs=1e-12)
         assert by_spec[spec].weight[-1] == pytest.approx(abs(s[-1]), rel=1e-9, abs=1e-12)
+
+
+# ------------------------------------------------------------------------------------
+# Natural targets ('mass 0'): each isotope labelled, combined by its share of the DI
+# ------------------------------------------------------------------------------------
+
+def _needs_all_mo():
+    return not all((LIBS / "p" / f"Mo{A:03d}").is_dir() for A in (92, 94, 95, 96, 97, 98, 100))
+
+
+@needs_library
+def test_natural_mo_matches_isotopia_natural_run(tmp_path):
+    """Real natural Mo (all seven isotopes): the isotope runs add up to ISOTOPIA's
+    natural Tc-99m, and the isotope shares sum to 1."""
+    if _needs_all_mo():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    import io
+
+    from isotopia_py.run import run
+    lines = ["projectile p", "element Mo", "mass 0", "Ebeam 20", "Ibeam 1",
+             "thickness 0.05", "Tirrad 1 d", "Tcool 1 d"]
+    st = run(lines, out=io.StringIO(), outdir=str(tmp_path))
+    p = xp.data_provenance(st, (43, 99, 1))
+    assert not any("labels may not match" in w for w in p.warnings)
+    assert sum(c[0] for c in p.isotopes.values()) == pytest.approx(1.0)
