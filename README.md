@@ -105,11 +105,22 @@ line `hits n` turns it off and gives the port's single-hit results;
 The first run of a target reads several thousand library tables (tens of seconds or
 more); later runs in the same process reuse them.
 
-**Missing cross sections stop the run** (`state.MissingCrossSectionError`): for the
-target, every isotope of a natural target, a layer, and a file given with `xsfile`
-(which the Fortran skipped silently). Residual products the library does not list are
-simply not made, as in the Fortran; nuclides reached only by double hitting are
-reported, not fatal (see *Matrix solver*).
+**Missing cross sections are warnings**, except for the target itself. A target (or an
+isotope of a natural target) with no cross-section library stops the run
+(`state.MissingCrossSectionError`), as in the Fortran, since nothing can be calculated
+without it. Everything else is reported and the run goes on:
+
+- residual cross-section files that should be in the library but are not (an incomplete
+  isomer set, or a missing `residual/` directory), and a file given with `xsfile` that
+  does not exist (which the Fortran skipped silently): an `ISOTOPIA-warning` in
+  `isotopia.out` (and on stderr when the output is redirected), also kept in
+  `State.missing_xs`. Those products are left out of the results;
+- a layer with no cross sections: a warning in the main output in place of that layer's
+  production;
+- nuclides reached only by double hitting: reported in `missing_cross_sections.txt` (see
+  *Matrix solver*).
+
+Residual products the library simply does not list are not made, as in the Fortran.
 
 ### Figures
 

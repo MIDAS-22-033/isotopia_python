@@ -11,7 +11,7 @@ from . import data, inputdeck, kinetics, output, rates
 from .constants import (DAYSEC, HOURSEC, MINUTESEC, PARA, PARZ, RHOTABLE, RHOTABLE_FORTRAN,
                         YEARSEC, allotrope_warning, nuc)
 from .fortran import S, time_breakdown
-from .state import IsotopiaError, MissingCrossSectionError, State
+from .state import IsotopiaError, State
 
 
 def _seconds(times: list[int], units: list[str], timeunit: str):
@@ -104,9 +104,9 @@ def layer_production(st: State, lines: list[str]) -> None:
 
     Output: the full ISOTOPIA output of each layer (isotopia.out, .act files, ...) in the
     folder ``layer<n>_<element>`` inside the output directory, and a summary at the end of the
-    main output (output.layer_production_out). A layer with no cross-section library for one
-    of its isotopes stops the run (MissingCrossSectionError), as the target does; other
-    problems (e.g. no abundance file) give a warning instead of results.
+    main output (output.layer_production_out). A layer whose data are missing (no abundance
+    file or no cross-section library for its isotopes) gets a warning instead of results,
+    and the run goes on.
 
     Parameters
     ----------
@@ -133,12 +133,6 @@ def layer_production(st: State, lines: list[str]) -> None:
         with open(os.path.join(subdir, "isotopia.out"), "w", encoding="utf-8", newline="\n") as fh:
             try:
                 sub = run(deck, out=fh, outdir=subdir)
-            except MissingCrossSectionError as exc:
-                # A layer without cross sections stops the run, as the target does
-                fh.write(str(exc) + "\n")
-                raise MissingCrossSectionError(
-                    f" ISOTOPIA-error: layer {layer.number} ({element}): "
-                    + " ".join(str(exc).split()).removeprefix("ISOTOPIA-error: ")) from exc
             except (IsotopiaError, OSError) as exc:
                 message = " ".join(str(exc).split())
                 fh.write(str(exc) + "\n")

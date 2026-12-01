@@ -291,7 +291,7 @@ def test_each_reached_layer_is_run_as_a_natural_target(monkeypatch, tmp_path):
     assert "Layer 4 (Al): not reached by the beam, no production" in text
 
 
-def test_layer_without_cross_sections_stops_the_run(monkeypatch, tmp_path):
+def test_layer_without_cross_sections_is_a_warning(monkeypatch, tmp_path):
     st = _setup(*MO100, "Ebeam 18.", "Ibeam 0.15", "thickness 0.02",
                 "layer 1 Al 0.0254", "layer 2 target")
     st.outdir, st.out = str(tmp_path), io.StringIO()
@@ -300,8 +300,10 @@ def test_layer_without_cross_sections_stops_the_run(monkeypatch, tmp_path):
         raise MissingCrossSectionError(" ISOTOPIA-error: Cross section file does not exist: x")
 
     monkeypatch.setattr(run_module, "run", missing_library)
-    with pytest.raises(MissingCrossSectionError, match=r"layer 1 \(Al\): Cross section file does not exist: x"):
-        run_module.layer_production(st, [*MO100, "Ebeam 18."])
+    run_module.layer_production(st, [*MO100, "Ebeam 18."])   # does not raise
+    text = st.out.getvalue()
+    assert "ISOTOPIA-warning: no production calculated for layer 1 (Al):" in text
+    assert "Cross section file does not exist: x" in text
 
 
 # ---------------------------------------------------------------------------------------------

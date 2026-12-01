@@ -23,12 +23,13 @@ class IsotopiaError(RuntimeError):
 
 
 class MissingCrossSectionError(IsotopiaError):
-    """A cross section the run needs is not available: the run stops.
+    """The target has no cross-section library: the run stops, as in the Fortran.
 
-    Raised for the target (and each isotope of a natural target), for a file given with
-    'xsfile', and for a layer. Not raised for residual products the library simply does
-    not list, nor for nuclides hit only by double hitting (those are reported instead,
-    see daughters.classify_no_data).
+    Raised only for the target (and each isotope of a natural target), since nothing can
+    be calculated without it. Every other missing cross section is a warning and the run
+    goes on: residual products and xsfile files (data.missing_xs), layers
+    (run.layer_production), and nuclides hit only by double hitting
+    (daughters.classify_no_data).
     """
 
 

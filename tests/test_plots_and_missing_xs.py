@@ -1,8 +1,9 @@
-"""Figures of a run (isotopia_py.plots) and stopping on missing cross sections.
+"""Figures of a run (isotopia_py.plots) and missing cross sections.
 
-1. Missing cross sections stop the run (MissingCrossSectionError): a target with no
-   library, an isotope of a natural target with no library, and an xsfile that does not
-   exist. (A layer without cross sections: test_layers.py.)
+1. Missing cross sections: a target with no library and an isotope of a natural target
+   with no library stop the run (MissingCrossSectionError); an xsfile that does not exist
+   is a warning and the run goes on. (A layer without cross sections, also a warning:
+   test_layers.py.)
 2. p + Mo-100 (single hit, for speed): the mass scan saturates at the analytic value
    P / lambda for a product made directly (Tc-99m's own production and decay), the decay
    tree has both routes to Tc-99m (direct and via Mo-99), and every figure is written.
@@ -35,13 +36,22 @@ TC99M, MO99 = (43, 99, 1), (42, 99, 0)
 @pytest.mark.parametrize("deck, message", [
     (["projectile p", "element Cu", "mass 64", "Ebeam 12.", "Eback 8."], "p-Cu064-MT005"),
     (["projectile p", "element Ta", "mass 0", "Ebeam 12.", "Eback 8."], "p-Ta180-MT005"),
-    (MO100 + ["xsfile 43 99 does_not_exist.txt"], "xsfile 43 99 does not exist"),
-], ids=["target", "natural-isotope", "xsfile"])
-def test_missing_cross_section_stops_the_run(deck, message, tmp_path):
+], ids=["target", "natural-isotope"])
+def test_missing_target_cross_section_stops_the_run(deck, message, tmp_path):
     if "Ta" in deck[1] and (LIBS / "p" / "Ta180").is_dir():
         pytest.skip("the library has p + Ta-180")
     with pytest.raises(MissingCrossSectionError, match=message):
         run(deck + ["hits n"], out=io.StringIO(), outdir=str(tmp_path))
+
+
+@needs_libs
+def test_missing_xsfile_is_a_warning(tmp_path):
+    out = io.StringIO()
+    st = run(MO100 + ["xsfile 43 99 does_not_exist.txt", "hits n"], out=out,
+             outdir=str(tmp_path))
+    assert any("xsfile does not exist: does_not_exist.txt" in m for m in st.missing_xs)
+    assert "ISOTOPIA-warning:" in out.getvalue() and "does_not_exist.txt" in out.getvalue()
+    assert (tmp_path / "Mo099.act").is_file()   # the run went on; the other products are there
 
 
 # ----------------------------------------------------------------------------
