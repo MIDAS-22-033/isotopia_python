@@ -98,8 +98,7 @@ def test_stack_table_names_the_alloy():
 
 
 def test_layer_figure_names_the_alloy(tmp_path):
-    pytest.importorskip("matplotlib")
-    from isotopia_py import plots
+    from isotopia_py import plots   # needs matplotlib (README, Setup)
     st = _setup(*MO100, "Ebeam 18.", "layer 1 SS316 0.0254", "layer 2 target", "thickness 0.02")
     stack = plots.plot_layers(st, str(tmp_path / "layers.png"))
     assert [s["name"] for s in stack] == ["SS316", "Mo-100"]

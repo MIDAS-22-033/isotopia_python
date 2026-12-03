@@ -40,7 +40,30 @@ of global arrays.
 
 ## Setup
 
-Python 3.10+ with NumPy (and SciPy for `matrix.py`). The port needs ISOTOPIA's `files/` folder
+### Python and packages
+
+Python 3.10 or newer (tested with 3.13 and 3.14), with these packages. Install all of them:
+the tests use every one, and a missing package is an error, not a skipped test.
+
+| Package | Used by |
+|---|---|
+| `numpy` | everything: single-precision arithmetic, tables, solvers |
+| `scipy` | the matrix solver (`matrix.py`, matrix exponential) and the optimal-route script (step beam: matrix exponential and optimiser) |
+| `matplotlib` | figures (`isotopia_py/plots.py`, `scripts/plot_route.py`) |
+| `pillow` | the animated decay tree (`decay_tree.gif`); comes with matplotlib |
+| `openpyxl` | `--rarity` in the optimal-route script, which reads the team's price workbook (`.xlsx`) |
+| `pytest` | the tests |
+
+```bash
+python -m pip install numpy scipy matplotlib pillow openpyxl pytest
+```
+
+On Windows use `py -m pip install ...`, so the packages go to the same Python that runs
+`py -m pytest`.
+
+### Data
+
+The port needs ISOTOPIA's `files/` folder
 (abundances, decay data, neutron and photon spectra) and the cross-section library. It stands
 alone: `files/` and `samples/` are part of this repository, and only the library has to be
 downloaded into it:
