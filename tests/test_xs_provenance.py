@@ -345,3 +345,24 @@ def test_natural_mo_matches_isotopia_natural_run(tmp_path):
     p = xp.data_provenance(st, (43, 99, 1))
     assert not any("labels may not match" in w for w in p.warnings)
     assert sum(c[0] for c in p.isotopes.values()) == pytest.approx(1.0)
+
+
+@needs_library
+def test_user_copy_in_user_libs_is_labelled_user(tmp_path):
+    """With 'crosspath y', a table copied into user.libs/ is what the run reads, so the
+    labeller must read it too and label it user (xslibrary.resolve). The copy is the real
+    library file, so the rates still match and no self-check warning appears."""
+    import shutil
+    st = _run(16.0, 12.0)
+    lib_path = xp.target_channel(st, KEY).path
+    rel = lib_path[len(st.crosspath):]
+    user_copy = tmp_path / rel
+    user_copy.parent.mkdir(parents=True)
+    shutil.copy(lib_path, user_copy)
+    st.userpath = str(tmp_path) + "/"
+    spec = xp.target_channel(st, KEY)
+    assert spec.user_file and spec.path == str(user_copy)
+    p = xp.data_provenance(st, (43, 99, 1))
+    tc = next(c for c in p.channels if c.spec.product == (43, 99, 1) and c.spec.hit == spec.hit)
+    assert tc.share[xp.USER] == 1.0
+    assert not any("labels may not match" in w for w in p.warnings)

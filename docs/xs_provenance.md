@@ -1,6 +1,6 @@
 # Cross-section data sources behind a result (`xs_provenance.py`)
 
-Extension 6 (Abby). Not in the Fortran. This is the standard output of Extension 6. It
+Extension 6 (Abby). Not in ISOTOPIA 2.23. This is the standard output of Extension 6. It
 labels, for one route and one desired isotope (DI), which kind of cross-section data the
 result rests on. It gives **no uncertainty value**. Anyone reading a result can see
 whether it comes from evaluated measurements or from a model calculation.
@@ -25,7 +25,7 @@ print(report_provenance(p))
 print(compare_provenance(p_route_a, p_route_b))         # fixed sentence for two routes
 ```
 
-`python scripts/xs_provenance_example.py [--solver auto|port|matrix|hits]` runs p + Mo-100 →
+`python3 scripts/xs_provenance_example.py [--solver auto|port|matrix|hits]` runs p + Mo-100 →
 Tc-99m at 16→12 MeV and at 70→50 MeV.
 
 ## The four labels
@@ -33,11 +33,11 @@ Tc-99m at 16→12 MeV and at 70→50 MeV.
 | Label | What it means | How it is recognised (from the file, never its name) |
 |---|---|---|
 | IAEA | IAEA recommended cross section: Padé fit to selected, corrected measurements, no nuclear model (about 150 medical reactions) | 3-column file (`E xs dxs`), energy points where dxs > 0 |
-| IAEA-extended | Same file outside the evaluated energy range: TENDL scaled to meet the IAEA curve at its first or last point (manual Section 5.2) | same file, points where dxs = 0 |
+| IAEA-extended | Same file outside the evaluated energy range: TENDL scaled to meet the IAEA curve at its first or last point (ISOTOPIA 2.23 manual, Section 5.2) | same file, points where dxs = 0 |
 | TENDL | TENDL nuclear-model (TALYS) calculation | 2-column file (`E xs`) |
-| user | A file given with the `xsfile` keyword | the keyword |
+| user | A file given with the `xsfile` keyword, or the user's own copy of a table in `user.libs/` (`crosspath y`) | the keyword, or `xslibrary.resolve` finding the copy, exactly as the run does |
 
-ISOTOPIA prefers the IAEA evaluation wherever one exists. The manual says that a global
+ISOTOPIA prefers the IAEA evaluation wherever one exists. The ISOTOPIA 2.23 manual says that a global
 library is not always the best description of an individual channel (Section 5.2), and
 that the IAEA database remains indispensable for the channels it covers (Section 8). The
 labels say where the data come from. They do not say how far any cross section may be off.
@@ -54,7 +54,7 @@ labels say where the data come from. They do not say how far any cross section m
    module checks that its DI amount equals the main run's at every output time, and
    warns if not (the labels would then describe a different number).
 2. **One channel.** The rate is a sum over the energy grid, R = scale · Σ w_k σ_k
-   (manual Eq. 4.20; Eq. 4.11 for neutrons and photons). Each term is credited to the source
+   (ISOTOPIA 2.23 manual, Eq. 4.20; Eq. 4.11 for neutrons and photons). Each term is credited to the source
    of its energy point. The output is the share of the channel's rate per source, over the
    beam energies actually used.
 3. **The route.** Channels are weighted by |s_c|, with s_c = ∂ln N / ∂ln R_c (the % change
@@ -66,7 +66,7 @@ labels say where the data come from. They do not say how far any cross section m
 ## Natural-element targets (`mass 0`)
 
 ISOTOPIA's natural result is the abundance-weighted sum of one run per isotope, every
-isotope seeing the natural material (manual Section 5; `natural.f90`, `kinetics.activities`).
+isotope seeing the natural material (ISOTOPIA 2.23 manual, Section 5; `run.natural`, `kinetics.activities`).
 Each isotope run is therefore given that density explicitly, rho_nat × A / M_nat, so the
 labelling does not depend on the default density rule for enriched targets.
 
@@ -113,7 +113,7 @@ from the library files too, so they keep passing after an update.
 ## Assumptions and limitations
 
 - The IAEA evaluated range is taken as the points where the file gives dxs > 0. This relies
-  on ISOTOPIA writing dxs = 0 for its TENDL extension (manual Section 5.3 example file).
+  on ISOTOPIA writing dxs = 0 for its TENDL extension (ISOTOPIA 2.23 manual, Section 5.3 example file).
 - Only residual-production cross sections are labelled. The burnup (non-elastic) cross
   section and decay data are not.
 - The weights come from rerunning the solver once per channel and direction. The matrix
@@ -125,12 +125,12 @@ from the library files too, so they keep passing after an update.
   the computed result, not what happens for large changes.
 - The output always ends with the note: *The DI yield depends directly on these cross
   sections. If better cross-section data exist for your application, supply them with the
-  xsfile keyword and rerun.*
+  xsfile keyword or in user.libs/ (crosspath y) and rerun.*
 
 ## Files
 
 - `isotopia_py/xs_provenance.py`: the module (self-contained).
-- `tests/test_xs_provenance.py`: 22 tests (made-up files for the rules; p + Mo-100 on the
+- `tests/test_xs_provenance.py`: 23 tests (made-up files for the rules; p + Mo-100 on the
   real library, with expectations read from the library files).
 - `scripts/xs_provenance_example.py`: p + Mo-100 → Tc-99m at two energy windows.
 - `scripts/survey_xs_sources.py`: CSV of which library files are IAEA evaluations, and over

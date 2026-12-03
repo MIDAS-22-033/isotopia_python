@@ -1,19 +1,20 @@
 """Where the cross sections behind a desired isotope (DI) come from, for one route.
 
-Extension 6. Not in the Fortran. For a route the port has already run, this module lists
+Extension 6. Not in ISOTOPIA 2.23. For a route the port has already run, this module lists
 every reaction channel that can feed the DI and says, without attaching any uncertainty
 value, which kind of cross-section data each one rests on:
 
     IAEA            IAEA recommended cross section, evaluated directly from selected
                     measurements (Pade fits, no nuclear model). About 150 medical-isotope
-                    reactions, over a limited energy range (manual Section 5.2).
+                    reactions, over a limited energy range (ISOTOPIA 2.23 manual, Section 5.2).
     IAEA-extended   The same file outside the evaluated energy range: TENDL, scaled to
-                    join the IAEA curve at its first or last point (manual Section 5.2).
+                    join the IAEA curve at its first or last point (ISOTOPIA 2.23 manual, Section 5.2).
     TENDL           TENDL nuclear-model calculation (TALYS). Used for every channel and
                     energy that the IAEA database does not cover.
-    user            A file given with the 'xsfile' keyword (manual Section 6.1).
+    user            A file given with the 'xsfile' keyword (ISOTOPIA 2.23 manual, Section
+                    6.1), or the user's copy of a table in user.libs/ ('crosspath y').
 
-Where the IAEA evaluation exists ISOTOPIA prefers it to TENDL: the manual calls a global
+Where the IAEA evaluation exists ISOTOPIA prefers it to TENDL: the ISOTOPIA 2.23 manual calls a global
 library not always the best description of an individual channel (Section 5.2) and the
 IAEA database indispensable for the channels it covers (Section 8). The labels state the
 source only; they do not say how far any cross section may be off.
@@ -35,7 +36,7 @@ version with no code change):
 2. Source per point Each channel's file is read and every energy point of the rate
                     integral is tagged: file type from its header and columns, IAEA
                     evaluated range from where dxs > 0 (source_tags).
-3. Channel share    The rate is R = scale * sum_k w_k sigma_k * 1e-27 (manual Eq. 4.20 for
+3. Channel share    The rate is R = scale * sum_k w_k sigma_k * 1e-27 (ISOTOPIA 2.23 manual, Eq. 4.20 for
                     charged particles, Eq. 4.11 for neutrons and photons; grid and weights
                     from daughters.rate_grid). Each term is credited to its point's source.
 4. Route share      Channels are weighted by |s_c|, s_c = dlnN/dlnR_c, the % change of the
@@ -43,7 +44,7 @@ version with no code change):
                     one rate scaled (finite differences). For a channel that makes the DI
                     directly, s_c is close to its fraction of the DI atoms.
 5. Natural targets  ISOTOPIA's natural result is the abundance-weighted sum of one run per
-                    isotope, each isotope seeing the natural material (natural.f90,
+                    isotope, each isotope seeing the natural material (run.natural,
                     kinetics.activities; density rho_nat * A / M_nat). Each isotope is run
                     and labelled on its own (steps 1-4), and the labels are combined with
                     the isotope's share of the DI, c_k = a_k N_k / sum_j a_j N_j. A
@@ -65,6 +66,7 @@ from typing import Protocol
 
 import numpy as np
 
+from . import xslibrary
 from .constants import NUMTIME, PARSYM, nuc
 from .daughters import RateGrid, Window, _residual_files, check_rate_grid, rate_grid
 
@@ -88,12 +90,12 @@ DESCRIPTION = {
     IAEA: "IAEA recommended data (evaluated from measurements)",
     IAEA_EXTENDED: "TENDL scaled to the IAEA evaluation (outside its evaluated energy range)",
     TENDL: "TENDL nuclear-model calculation",
-    USER: "user-supplied file (xsfile keyword)",
+    USER: "user-supplied file (xsfile keyword or user.libs/)",
 }
 
 RERUN_NOTE = ("The DI yield depends directly on these cross sections. If better "
               "cross-section data exist for your application, supply them with the "
-              "xsfile keyword and rerun.")
+              "xsfile keyword or in user.libs/ (crosspath y) and rerun.")
 
 
 # =====================================================================================
@@ -136,10 +138,22 @@ def port_key(st, nuclide: Nuclide) -> Key:
     return (z, a, i) if st.Nisomer[(z, a)] >= 0 else (z, a, -1)
 
 
+def _library_or_user(st, path: str) -> tuple[str, bool]:
+    """(file the run read, True if it is the user's copy) for a default-library table.
+
+    xslibrary.resolve returns the user.libs/ copy when 'crosspath y' is set and the copy
+    exists, else the library path unchanged.
+    """
+    read = xslibrary.resolve(st, path) if getattr(st, "userpath", "") else path
+    return read, read != path
+
+
 def target_channel(st, key: Key) -> ChannelSpec:
     """The target -> product channel for ISOTOPIA key `key`, as data.crosssections reads it.
 
-    An 'xsfile' keyword overrides the library file (data.py, crosssections).
+    An 'xsfile' keyword overrides the library file (data.py, crosssections). With
+    'crosspath y', a copy of the table in user.libs/ is read instead of the library's
+    (xslibrary.resolve, as data.crosssections does); both count as user files.
     """
     iz, ia, is_ = key
     override = st.xsfile.get(key, "").strip()
@@ -148,7 +162,7 @@ def target_channel(st, key: Key) -> ChannelSpec:
     else:
         ZA = f"{iz:03d}{ia:03d}" + {0: "g", 1: "m", 2: "n"}.get(is_, "")
         name = f"{PARSYM[st.k0]}-{st.nuclide}-rp{ZA}.{st.libname}"
-        path, user = os.path.join(st.xspath, "residual", name), False
+        path, user = _library_or_user(st, os.path.join(st.xspath, "residual", name))
     target = (st.Ztarget, st.Atarget, 0)
     return ChannelSpec(target, (iz, ia, max(is_, 0)), path, float(st.reaction_rate[key]), user)
 
@@ -221,7 +235,7 @@ def source_tags(spec: ChannelSpec, E: np.ndarray) -> SourceTags:
     - 3 columns, point where dxs > 0        -> IAEA (inside the evaluated range)
     - 3 columns, point where dxs = 0        -> IAEA-extended (TENDL scaled to the IAEA
                                                end point; ISOTOPIA writes dxs = 0 there,
-                                               manual Section 5.3)
+                                               ISOTOPIA 2.23 manual, Section 5.3)
     - 2 columns                             -> TENDL
     """
     header, data = read_xs_file(spec.path)
@@ -241,7 +255,7 @@ def source_tags(spec: ChannelSpec, E: np.ndarray) -> SourceTags:
 def channel_source(spec: ChannelSpec, grid: RateGrid) -> tuple[str, dict[str, float], list[str]]:
     """Library header, per-source share of one channel's rate, and warnings.
 
-    Each grid point contributes scale * w_k * sigma_k * 1e-27 to the rate (manual
+    Each grid point contributes scale * w_k * sigma_k * 1e-27 to the rate (ISOTOPIA 2.23 manual,
     Eq. 4.20; Eq. 4.11 for neutrons and photons); that term is credited to the point's
     source. If the rebuilt rate differs from the solver's, the labels would describe a
     different number from the one reported, so a warning is given.
@@ -283,7 +297,7 @@ class PortSolver:
     """The port's own single-hit kinetics (kinetics._equations, ISOTOPIA's analytic solution).
 
     The port feeds a product from the target and from one beta parent (Z-1 or Z+1, same
-    A), with the defects listed in equations_f90_findings.md. Since double hitting became
+    A), with the defects listed in isotopia_compat.py. Since double hitting became
     the default, the main run replaces these inventories with the matrix solver's
     (kinetics.equations); this solver describes the single-hit result ('hits n').
 
@@ -418,7 +432,8 @@ class MatrixSolver:
                     spec = target_channel(st, port_key(st, product))
                     spec = ChannelSpec(hit, product, spec.path, rate, spec.user_file)
                 else:
-                    spec = ChannelSpec(hit, product, files[product], rate)
+                    path, user = _library_or_user(st, files[product])
+                    spec = ChannelSpec(hit, product, path, rate, user)
                 self._specs.append(spec)
 
     def channels(self) -> list[ChannelSpec]:
@@ -637,7 +652,7 @@ def natural_provenance(st, di: Nuclide, solver: str | Solver = "auto",
 
     ISOTOPIA's natural result is N_nat = sum_k a_k N_k: one run per isotope k with
     abundance a_k (files/abundance), every isotope seeing the natural material, i.e.
-    density rho_nat * A_k / M_nat (natural.f90, kinetics.activities). The density is
+    density rho_nat * A_k / M_nat (run.natural, kinetics.activities). The density is
     passed explicitly ('rho'), so this holds on any branch, whatever density rule
     enriched targets use by default. Each isotope is rerun as its own single-isotope
     target with that density, labelled with data_provenance, and the
@@ -784,7 +799,7 @@ def compare_provenance(a: Provenance, b: Provenance, when: str = "eoi") -> str:
     da, db = DESCRIPTION[ma], DESCRIPTION[mb]
     if ma == mb == IAEA:
         return (f"Both routes rest mainly on {da}, which ISOTOPIA prefers wherever it "
-                "exists (manual Section 5.2).")
+                "exists (ISOTOPIA 2.23 manual, Section 5.2).")
     if ma == mb:
         return (f"Both routes rest mainly on the same kind of data: {da}. This program "
                 "does not check those cross sections against measurements.")
