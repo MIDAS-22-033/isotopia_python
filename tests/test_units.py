@@ -8,6 +8,7 @@ import pytest
 
 from isotopia_py import fortran as F
 from isotopia_py.constants import ALLOTROPES, NUC, NUMZ, RHOTABLE, RHOTABLE_FORTRAN
+from isotopia_py.data import missing_xs
 from isotopia_py.inputdeck import checkvalue, convert, getkeywords, read_keywords, readinput
 from isotopia_py.kinetics import equations
 from isotopia_py.run import reacinitial
@@ -158,3 +159,41 @@ def test_direct_production_matches_analytic_solution():
     expected = N0 * 2e-10 * (np.exp(-1e-9 * t) - np.exp(-3.2e-5 * t)) / (3.2e-5 - 1e-9)
     assert float(st.Niso[(43, 99, -1)][st.Ntime]) == pytest.approx(expected, rel=1e-6)
     assert float(st.Niso[(42, 100, -1)][st.Ntime]) == pytest.approx(N0 * np.exp(-1e-9 * t), rel=1e-6)
+
+
+def _xs_state(tmp_path, names):
+    """A p + Mo100 state whose residual directory holds the given files (Z 44..42, A 101..99)."""
+    st = State(out=io.StringIO())
+    st.k0, st.nuclide, st.libname = 2, "Mo100", "iaea.2026"
+    st.Zcomp, st.Acomp, st.Zdepth, st.Adepth = 43, 101, 1, 2
+    st.xspath = str(tmp_path).replace("\\", "/") + "/"
+    (tmp_path / "residual").mkdir()
+    for name in names:
+        (tmp_path / "residual" / f"p-Mo100-rp{name}.iaea.2026").write_text("")
+    return st
+
+
+def test_missing_xs_silent_for_complete_library(tmp_path):
+    # Mo-99 has no isomers; Tc-99 has a full t/g/m set; holes in A are normal
+    st = _xs_state(tmp_path, ["042099", "043099", "043099g", "043099m", "043101"])
+    assert missing_xs(st) == []
+
+
+def test_missing_xs_flags_incomplete_isomer_set(tmp_path):
+    st = _xs_state(tmp_path, ["043099", "043099g", "042101g", "042101m"])
+    found = missing_xs(st)
+    assert len(found) == 2
+    # same order as the scan: Z descending
+    assert found[0].startswith("Tc-99m: ") and found[0].endswith("p-Mo100-rp043099m.iaea.2026")
+    assert found[1].startswith("Mo-101 (total): ") and found[1].endswith("p-Mo100-rp042101.iaea.2026")
+
+
+def test_missing_xs_flags_xsfile_and_missing_directory(tmp_path):
+    st = State(out=io.StringIO())
+    st.k0, st.nuclide, st.libname = 2, "Mo100", "iaea.2026"
+    st.Zcomp, st.Acomp, st.Zdepth, st.Adepth = 43, 101, 1, 2
+    st.xspath = str(tmp_path).replace("\\", "/") + "/"
+    st.xsfile[(43, 99, 1)] = str(tmp_path / "nothere.txt")
+    found = missing_xs(st)
+    assert found[0].startswith("Tc-99m: xsfile does not exist: ")
+    assert found[1].startswith("all residual products: directory not found: ")

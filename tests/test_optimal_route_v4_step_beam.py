@@ -1,18 +1,19 @@
 """Tests for scripts/optimal_route_v4_step_beam.py.
 
-The first group needs no data. The last group needs ISOTOPIA_DIR and the proton
-library for Mo-100 and Ru-101 (skipped otherwise).
+The first group needs no data. The last group needs files/ and the proton library for
+Mo-100 and Ru-101 in isotopia.libs/, both inside this repository (skipped otherwise).
 """
 from __future__ import annotations
 
 import importlib.util
 import io
-import os
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from isotopia_py.inputdeck import data_directories
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -284,8 +285,9 @@ def test_decay_library_parses_modes(tmp_path):
 
 # ---------------------------------------------------------------- with the library
 
-ISOTOPIA = Path(os.environ.get("ISOTOPIA_DIR") or ROOT.parent / "isotopia")
-needs_lib = pytest.mark.skipif(not (ISOTOPIA / "files").is_dir(), reason="ISOTOPIA_DIR not set")
+ISOTOPIA, LIBS = (Path(d) for d in data_directories())   # this repository
+needs_lib = pytest.mark.skipif(not ((ISOTOPIA / "files").is_dir() and (LIBS / "p").is_dir()),
+                               reason="needs files/ and isotopia.libs/p in this repository")
 
 
 def _paths():
@@ -437,3 +439,47 @@ def test_bethe_bloch_beam_that_stops_is_an_error():
     row = opt.run_one(opt.RunSpec((94, 237, 0), 2, opt.Target(93, 237, False), 8.0, None,
                                   _proton_lines("Np", 237, 8.0), molar_mass=M))
     assert row["status"] == "error" and "Bethe-Bloch" in row["note"]
+
+
+# ---------------------------------------------------------------- --crosspath (user.libs/)
+
+def _xs(path, first_energy):
+    """Made-up non-elastic table [MeV, mb] starting at first_energy."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# test values\n  {first_energy:.6e}  1.0e+02\n  3.000000e+01  1.0e+02\n")
+
+
+def _library(root, nuclides):
+    for name, first_energy in nuclides:
+        _xs(root / "p" / name / "iaea.2026" / "tables" / "xs" / f"p-{name}-MT005.iaea.2026", first_energy)
+
+
+def test_crosspath_adds_user_targets_and_reads_user_tables_first(tmp_path):
+    """Targets of both libraries are candidates; a target's user table is read first."""
+    default, user = tmp_path / "default", tmp_path / "user"
+    _library(default, [("Mo100", 5.0)])
+    _library(user, [("Mo098", 2.0), ("Mo100", 1.0)])
+    path, k0, di = str(ROOT) + "/", opt.PARSYM.index("p"), (43, 99, 1)
+
+    plain = opt.candidate_targets(di, k0, path, f"{default}/", False, [])
+    both = opt.candidate_targets(di, k0, path, f"{default}/", False, [], f"{user}/")
+    assert [t.name for t in plain] == ["Mo100"]
+    assert sorted(t.name for t in both) == ["Mo100", "Mo98"]
+
+    mo100 = opt.Target(42, 100, True)
+    assert opt.library_emin(f"{default}/", k0, mo100) == 5.0
+    assert opt.library_emin(f"{default}/", k0, mo100, f"{user}/") == 1.0
+
+
+def test_crosspath_reaches_every_run_and_is_reported():
+    args = opt.parse_args(["Tc99_m1", "-p", "p", "--de", "1", "--crosspath"])
+    assert args.crosspath
+    lines = opt.base_lines(opt.Target(42, 100, True), opt.PARSYM.index("p"), args)
+    assert "crosspath y" in lines
+    assert "crosspath y" not in opt.base_lines(
+        opt.Target(42, 100, True), opt.PARSYM.index("p"),
+        opt.parse_args(["Tc99_m1", "-p", "p", "--de", "1"]))
+    used = opt.user_table_warnings([{"user_tables": ["p/b", "p/a"]}, {"user_tables": ["p/a"]}, {}])
+    assert used == [("--crosspath: 2 cross-section table(s) taken from user.libs/ instead of the "
+                     "default library; data from the two sources need not be consistent: p/a, p/b")]
+    assert "no table in user.libs/ was used" in opt.user_table_warnings([{}])[0]

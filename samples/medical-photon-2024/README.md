@@ -11,13 +11,19 @@ the same 1.13097 cm2 frontal area (about 23.1 g), sets the electron current to
 8 kW / 42 MeV = 0.19047619 mA, and requests the activity at EOI. Its `fgamma
 0.3` is ISOTOPIA's generic electron-to-photon conversion assumption.
 
-Run it with:
+Run it with the Python port:
 
 ```bash
-ISOTOPIA_DIR=/Users/koning/isotopia \
-ISOTOPIA_BIN=/Users/koning/isotopia/bin/isotopia \
-./run_cases.bash
+mkdir -p runs/medical/g-Mo100-Mo099-42MeV
+python -m isotopia_py samples/medical-photon-2024/g-Mo100-Mo099-42MeV/isotopia.inp -o runs/medical/g-Mo100-Mo099-42MeV --fortran-defaults
 ```
+
+Run this from the repository folder. `--fortran-defaults` uses the original ISOTOPIA
+settings (its density table and Bethe-Bloch stopping power, no double hitting); leave it
+out for the port's own defaults. The cases and the TECDOC values are listed in
+`cases.tsv`.
+
+The value to compare is `Total activity at EOI [GBq]` in `Mo099.act`.
 
 This is deliberately a **model comparison**, not a validation target. The
 TECDOC value is a FLUKA calculation for a disk stack and electron transport;

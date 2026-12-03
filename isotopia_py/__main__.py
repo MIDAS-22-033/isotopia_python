@@ -1,6 +1,6 @@
 """Command line: ``python -m isotopia_py [input] [-o outdir]``.
 
-Like the Fortran ``isotopia < isotopia.inp > isotopia.out``, the input is read
+Like ISOTOPIA 2.23 (``isotopia < isotopia.inp > isotopia.out``), the input is read
 from standard input when no file is given and the summary goes to standard
 output; .act and other files are written to the output directory.
 """
@@ -18,7 +18,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("input", nargs="?", help="input file (default: standard input)")
     parser.add_argument("-o", "--outdir", default=".", help="directory for output files")
     parser.add_argument("--fortran-defaults", action="store_true",
-                        help="use the Fortran's density table and Bethe-Bloch stopping power")
+                        help="use ISOTOPIA 2.23's defaults (its density table, Bethe-Bloch "
+                             "stopping power, single hits, no extra output) to reproduce its results")
     args = parser.parse_args(argv)
     if args.input:
         with open(args.input, encoding="utf-8") as fh:

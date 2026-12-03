@@ -1,13 +1,14 @@
-"""Beam spectra, stopping power and reaction rates (stoppingpower.f90, reactionrates.f90)."""
+"""Beam spectra, stopping power and reaction rates (manual Sec. 4.2, Eqs. 4.11-4.32)."""
 from __future__ import annotations
 
 import os
+import sys
 
 import numpy as np
 
 from . import srim, yandf
 from .constants import AMU, AVOGADRO, EMASS, PARMASS, PARSYM, PARZ, QELEM, nuc
-from .data import crosssections
+from .data import crosssections, missing_xs
 from .energyloss import RangeTable
 from .fortran import S, es, i, list_reals, locate, pol1, sexp, slog, spow
 from .state import IsotopiaError, State
@@ -33,7 +34,7 @@ def stoppingpower(st: State, E) -> np.float32:
 
 
 # ----------------------------------------------------------------------------
-# Not in the Fortran: choice of stopping-power model, and thickness as an input
+# Not in ISOTOPIA 2.23: choice of stopping-power model, and thickness as an input
 # ----------------------------------------------------------------------------
 
 def _stop(msg: str):
@@ -67,9 +68,11 @@ def setup_stopping(st: State) -> None:
        (``_setup_target``).
     3. Layers after the target: the beam leaving the target at Eback crosses them.
 
-    Layers are pure elements and always use the SRIM tables (energyloss.RangeTable): density
-    from the 'layer' line or constants.RHOTABLE (25 degC), atoms per cm3 from the CIAAW atomic
-    weight the table was made with (srim_tables/index.csv). Each layer is uniform and the beam
+    Layers are pure elements or alloys and always use the SRIM tables (energyloss.RangeTable).
+    Element: density from the 'layer' line or constants.RHOTABLE (25 degC), atoms per cm3 from
+    the CIAAW atomic weight the table was made with (srim_tables/index.csv). Alloy: its own
+    SRIM table (stopping per average atom), density from the 'layer' line or alloys.csv, atoms
+    per cm3 from its mean mass per atom (alloys.csv). Each layer is uniform and the beam
     crosses it along its thickness; energies are mean energies (no straggling).
 
     A beam that stops before the target is an error (nothing reaches the target). A beam that
@@ -83,6 +86,11 @@ def setup_stopping(st: State) -> None:
     front = [layer for layer in ordered if layer.number < st.target_layer]
     back = [layer for layer in ordered if layer.number > st.target_layer]
 
+    # Assumptions behind an alloy's composition (the 'flag' column of alloys.csv), stated once
+    for layer in ordered:
+        if layer.alloy and (flag := srim.alloy_inputs()[layer.alloy]["flag"].strip()):
+            warn(f" ISOTOPIA-warning: layer {layer.number} ({layer.alloy}): {flag}")
+
     # --- 1. Layers before the target ------------------------------------------------------
     st.Ebeam_incident = st.Ebeam
     E = float(st.Ebeam)
@@ -91,14 +99,14 @@ def setup_stopping(st: State) -> None:
         table = _layer_range_table(particle, layer, f"layer {n}")
         layer.E_in, layer.E_out = E, float(table.exit_energy(E, layer.thickness))
         if layer.E_out == 0.0:
-            _stop(f"the beam stops in layer {n} ({nuc(layer.Z).strip()}),"
+            _stop(f"the beam stops in layer {n} ({layer.material}),"
                   f" {float(table.path_length(E)):.6E} cm into its {layer.thickness:.6E} cm;"
                   " no beam reaches the target")
         E = layer.E_out
     if front:
         st.Ebeam = S(E)
         if st.Eback == S(-1) and not st.thickness_given:
-            st.Eback = max(st.Ebeam - S(5), S(0.1))     # the Fortran's default, from the target face
+            st.Eback = max(st.Ebeam - S(5), S(0.1))     # ISOTOPIA 2.23's default, at the target
         if not st.thickness_given and st.Eback >= st.Ebeam:
             _stop(f"Eback must be below the energy at the target, {float(st.Ebeam):.6f} MeV"
                   " after the layers in front of it")
@@ -122,7 +130,7 @@ def setup_stopping(st: State) -> None:
         layer.E_out = float(table.exit_energy(E, layer.thickness))
         if layer.E_out == 0.0:
             layer.reach = float(table.path_length(E))
-            warn(f" ISOTOPIA-warning: the beam stops in layer {n} ({nuc(layer.Z).strip()}),"
+            warn(f" ISOTOPIA-warning: the beam stops in layer {n} ({layer.material}),"
                  f" {layer.reach:.6E} cm into its {layer.thickness:.6E} cm")
         E = layer.E_out
 
@@ -130,11 +138,17 @@ def setup_stopping(st: State) -> None:
 def _layer_range_table(particle: str, layer, name: str) -> RangeTable:
     """Path length versus energy [MeV -> cm] for one layer, from its SRIM table.
 
-    Sets ``layer.mass`` [g/mol], the CIAAW atomic weight the table was made with.
+    Sets ``layer.mass`` [g/mol]: the CIAAW atomic weight the element table was made with, or
+    for an alloy its mean mass per atom (alloys.csv), which converts the alloy's stopping per
+    average atom to MeV/cm.
     """
     try:
-        table = srim.load_table(particle, layer.Z)
-        layer.mass = float(srim.table_inputs()[layer.Z]["target_mass_u"])
+        if layer.alloy:
+            table = srim.load_alloy_table(particle, layer.alloy)
+            layer.mass = float(srim.alloy_inputs()[layer.alloy]["mean_mass_u"])
+        else:
+            table = srim.load_table(particle, layer.Z)
+            layer.mass = float(srim.table_inputs()[layer.Z]["target_mass_u"])
         return RangeTable.from_srim(table, layer.rho, layer.mass)
     except (ValueError, OSError) as exc:
         _stop(f"{name}: {exc}")
@@ -150,12 +164,12 @@ def _setup_target(st: State, warn) -> None:
 
     Model: keyword 'stopping'. Default: SRIM tables where they exist (p, d, t, h and a in
     the 92 elements H to U in isotopia_py/srim_tables), otherwise Bethe-Bloch with a warning. With
-    ``st.fortran_defaults`` the default is Bethe-Bloch, as in the Fortran.
+    ``st.fortran_defaults`` the default is Bethe-Bloch, as in ISOTOPIA 2.23.
 
     Atoms per cm3 are N_A rho / M with M = ``st.molar_mass()``: the mass number of a
-    single-isotope target (as in the Fortran) and the abundance-weighted mass number of a
+    single-isotope target (as in ISOTOPIA 2.23) and the abundance-weighted mass number of a
     natural target, so that every isotope run of a natural target sees the same material,
-    the same Eback and the same thickness. The Fortran's own configuration (Bethe-Bloch with
+    the same Eback and the same thickness. ISOTOPIA 2.23's own configuration (Bethe-Bloch with
     Ebeam and Eback) keeps the mass number of each isotope, to reproduce its output.
 
     Thickness (manual Eq. 4.23 inverted, energyloss.RangeTable.exit_energy): Eback is the
@@ -165,6 +179,11 @@ def _setup_target(st: State, warn) -> None:
     the formula is not valid there.
     """
     particle, element = PARSYM[st.k0], nuc(st.Ztarget).strip()
+
+    # --- Not in ISOTOPIA 2.23: an element of an alloy layer (run.layer_production) ---------
+    if st.medium:
+        _setup_in_alloy(st, particle, warn)
+        return
 
     # --- Model: the keyword, or SRIM where a table exists -------------------------------
     has_table = particle in srim.PARTICLES and (
@@ -223,6 +242,45 @@ def _setup_target(st: State, warn) -> None:
         _stop("the target is too thin: the energy lost in it is below single precision")
 
 
+def _setup_in_alloy(st: State, particle: str, warn) -> None:
+    """Stopping for a target element inside an alloy (not in ISOTOPIA 2.23; ``st.medium``).
+
+    The beam slows down in the alloy, so the path length versus energy is the alloy's:
+    its SRIM table (stopping per average atom), its density and its mean mass per atom.
+    The element's own atoms come from ``rho`` (its weight fraction of the alloy density)
+    and ``st.molar_mass()`` as for any natural target. Together, the production rate of
+    each product is N_A w rho / M * integral of sigma/S_alloy dE per projectile (manual
+    Eqs. 4.23-4.28 with S of the alloy), which is what the element contributes to the alloy.
+    Eback is given (the layer's exit energy), or solved from the thickness when the beam
+    stops in the layer, exactly as for a target.
+    """
+    name, rho, mass = st.medium
+    st.stopping_model = "srim"
+    if st.flagnatural:
+        st.Amolar = sum((st.abun[k] * S(st.isotope[k]) for k in range(1, st.isonum + 1)), S(0))
+    else:
+        st.Amolar = S(st.Atarget)
+    try:
+        st.range_table = RangeTable.from_srim(srim.load_alloy_table(particle, name), rho, mass)
+    except (ValueError, OSError) as exc:
+        _stop(str(exc))
+    table = st.range_table
+    if not table.emin <= float(st.Ebeam) <= table.emax:
+        _stop(f"Ebeam is outside the stopping-power table ({table.emin:g} to {table.emax:g} MeV)")
+    if not st.thickness_given:
+        if st.Eback < S(table.emin):
+            _stop(f"Eback is below the SRIM stopping table ({table.emin * 1e3:g} keV)")
+        return
+    E_out = float(table.exit_energy(float(st.Ebeam), float(st.thickness)))
+    if E_out == 0.0:        # the beam stops in the layer: the irradiated depth only
+        warn(f" ISOTOPIA-warning: the beam stops in the {name} layer,"
+             f" {float(table.path_length(float(st.Ebeam))):.6E} cm into its {float(st.thickness):.6E} cm;")
+        warn(f"   only that depth counts, and Eback is the lowest table energy, {table.emin * 1e3:g} keV.")
+        E_out = table.emin
+        st.beam_stops = True
+    st.Eback = S(E_out)
+
+
 def _read_photon_spectrum(st: State):
     iE = max(min(200, int(st.Ebeam)), 1)
     specfile = st.path + "files/photon_spectra/brems_" + i(iE, 3, 3) + "MeV.txt"
@@ -255,11 +313,11 @@ def _read_neutron_spectrum(st: State):
 def _charged_particle_spectrum(st: State):
     """Energy grid and spectrum 1/S of a charged-particle beam slowing from Ebeam to Eback.
 
-    Port of reactionrates.f90 lines 158-174: 100 equal energy bins between Eback and Ebeam,
+    As in ISOTOPIA 2.23: 100 equal energy bins between Eback and Ebeam,
     phi = 1/S [cm/MeV] in each, Leff = sum(phi dE) [cm] (manual Eqs. 4.23-4.25). Sets
     st.Leff [cm], st.V_target [cm3], st.heat [kW], st.projnum [1/s] and st.Eaverage [MeV].
 
-    With Bethe-Bloch, phi is 1/S at the bin midpoint, as in the Fortran. With SRIM tables,
+    With Bethe-Bloch, phi is 1/S at the bin midpoint, as in ISOTOPIA 2.23. With SRIM tables,
     phi is the mean of 1/S over the bin, from the exact path length of the bin
     (energyloss.RangeTable.thickness), so Leff equals the path length from Ebeam to Eback
     and, for a thickness input, the thickness that was given.
@@ -428,6 +486,21 @@ def _reactionrates(st: State) -> None:
             st.reaction_rate[key] = projrate_density * ratesum * S(1e-27)
             if st.Leff > 0:
                 st.sacs[key] = ratesum / st.Leff
+
+    # Warn about residual cross sections that should be in the library but are not
+    # (not in ISOTOPIA 2.23; silent when the library is complete, so the output still
+    # matches ISOTOPIA 2.23's).
+    st.missing_xs = missing_xs(st)
+    if st.missing_xs:
+        n = len(st.missing_xs)
+        lines = [" ISOTOPIA-warning: " + str(n) + " cross section file" + ("s are" if n > 1 else " is")
+                 + " missing for " + st.ptype0 + " + " + st.targetnuclide.rstrip()
+                 + "; these products are left out of the results:"]
+        lines += ["   " + m for m in st.missing_xs]
+        for line in lines:
+            st.write(line)
+        if st.out is not sys.stdout or not sys.stdout.isatty():
+            sys.stderr.write("\n".join(lines) + "\n")
 
     # Charged particles: output of stopping power
     if k0 > 1:

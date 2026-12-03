@@ -3,7 +3,7 @@
 1. Made-up data (no library): the rate sum, the window, a second hit against
    its closed-form solution, the 'outside_window' bin, and a stiff cycle
    (quasi-steady state) against its closed form.
-2. Sample cases (need isotopia/ and isotopia.libs/, else skipped):
+2. Sample cases (need samples/ and isotopia.libs/ in this repository, else skipped):
    * the rebuilt weights reproduce every rate the port computed, all samples;
    * p + Mo-100 with daughter hits (needs the daughters' library folders):
      second-generation products agree with first-order perturbation theory,
@@ -122,7 +122,7 @@ def test_stiff_cycle_quasi_steady_state():
 # ----------------------------------------------------------------------------
 
 needs_samples = pytest.mark.skipif(not (LIBS.is_dir() and SAMPLES.is_dir()),
-                                   reason="needs isotopia/ and isotopia.libs/")
+                                   reason="needs samples/ and isotopia.libs/ in this repository")
 needs_daughters = pytest.mark.skipif(
     not all((LIBS / "p" / n / "iaea.2026").is_dir() for n in ("Mo099", "Tc099", "Mo098", "Mo097")),
     reason="needs the library folders of Mo-100's daughters (p/Mo099, p/Tc099, ...)")

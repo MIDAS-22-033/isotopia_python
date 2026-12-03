@@ -21,7 +21,7 @@ so only the kinetics differ.
 Physics that differs from ISOTOPIA (and so from the port):
 * Products are fed by every decay branch with its branching ratio, including
   isomeric transitions and beta-minus feeding during cooling (defects 1-4 in
-  claude/equations_f90_findings.md).
+  isotopia_compat.py).
 * An unstable target decays during irradiation and cooling; ISOTOPIA keeps it
   constant after irradiation and ignores its decay.
 * Isomers use their own rates, R_T->g and R_T->m, also for the total.
@@ -54,7 +54,7 @@ PortKey = tuple[int, int, int]   # ISOTOPIA's (Z, A, is) with is = -1 for the to
 
 
 def product_keys(st) -> list[PortKey]:
-    """Product keys in the order equations.f90 computes them (lines 123-130).
+    """Product keys in the order kinetics.equations computes them.
 
     Z from Zcomp+1 down by Zdepth, A from Acomp down by Adepth, isomer state
     -1 (total) to Nisomer. Keys without a residual cross section are skipped,

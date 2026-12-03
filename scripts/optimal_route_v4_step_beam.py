@@ -7,8 +7,8 @@ of cooling, and the initial mass production rate; routes are ranked by the
 --metric chosen (default: mass at end of cooling). Stable and radioactive DIs
 are handled the same way, because the masses come from ISOTOPIA's atom counts.
 
-    python scripts/optimal_route.py Tc99_m1 --projectile p --de 1 --thickness 0.05
-    python scripts/optimal_route.py Cu64 -p p d --de 0.5 --exclude blacklist.txt --jobs 4
+    python scripts/optimal_route_v4_step_beam.py Tc99_m1 --projectile p --de 1 --thickness 0.05
+    python scripts/optimal_route_v4_step_beam.py Cu64 -p p d --de 0.5 --exclude blacklist.txt --jobs 4
 
 Outputs (in --out, default runs/optimal_route/<DI>):
     scan.csv     one row per run (route, Ebeam, Eback, masses, status)
@@ -24,6 +24,11 @@ How each projectile is treated
     n              Reactor spectrum (files/neutron_spectra/n-hfr.dat) does not
                    depend on Ebeam: one run per target, no energy scan.
 
+User cross sections (--crosspath): tables in user.libs/ (this repository, laid out like
+isotopia.libs/) are read first, the default library for the rest, in every run (input line
+'crosspath y'); targets found in either library are candidates. summary.txt lists the tables
+taken from user.libs/.
+
 Exclusion list (--exclude FILE): one nuclide per line, '#' starts a comment.
 A route is excluded if its target, or a parent that feeds the DI by decay in
 the ISOTOPIA model (same A, Z-1 beta- or Z+1 beta+), is on the list.
@@ -34,7 +39,7 @@ Rarity weighting (--rarity WORKBOOK): each route's score is its mass metric time
 obtainability workbook (see `RarityIndex`). Routes whose target is rarer than the
 DI are kept but scored lower and flagged. --exclude is applied independently.
 
-Needs ISOTOPIA_DIR (and ISOTOPIA_LIBS unless isotopia.libs sits next to it),
+Needs files/ and the cross-section library isotopia.libs/ inside this repository,
 exactly as for `isotopia_py.run`.
 """
 from __future__ import annotations
@@ -57,14 +62,14 @@ sys.path.insert(0, str(ROOT))
 
 from isotopia_py.constants import AVOGADRO, NUC, NUMTIME, PARA, PARMASS, PARSYM, PARZ, nuc  # noqa: E402
 from isotopia_py.fortran import endf_float  # noqa: E402
-from isotopia_py.inputdeck import machine  # noqa: E402
+from isotopia_py.inputdeck import machine, user_directory  # noqa: E402
 from isotopia_py.run import run  # noqa: E402
 from isotopia_py.state import IsotopiaError, State  # noqa: E402
 
 MASS_WINDOW = 5          # targets have mass number A_DI - MASS_WINDOW .. A_DI + MASS_WINDOW
-ZDEPTH_DEFAULT = 10      # ISOTOPIA default Zdepth (input.f90); limits which Z it computes
-ADEPTH_DEFAULT = 20      # ISOTOPIA default Adepth (input.f90); limits which A it computes
-NEUTRON_MASS_U = PARMASS[1]   # u; neutron mass from isotopia_py.constants (constants.f90)
+ZDEPTH_DEFAULT = 10      # ISOTOPIA default Zdepth (manual Sec. 6.1); limits which Z it computes
+ADEPTH_DEFAULT = 20      # ISOTOPIA default Adepth (manual Sec. 6.1); limits which A it computes
+NEUTRON_MASS_U = PARMASS[1]   # u; neutron mass from isotopia_py.constants
 
 Nuclide = tuple[int, int, int | None]   # (Z, A, I); I = None means "any state"
 
@@ -139,7 +144,7 @@ class Target:
 
 
 def natural_masses(path: str, Z: int) -> set[int]:
-    """Mass numbers with nonzero abundance in files/abundance/zZZZ (abundance.f90 format)."""
+    """Mass numbers with nonzero abundance in files/abundance/zZZZ (as read by data.abundance)."""
     abfile = Path(path) / "files" / "abundance" / f"z{Z:03d}"
     masses: set[int] = set()
     if abfile.exists():
@@ -151,29 +156,34 @@ def natural_masses(path: str, Z: int) -> set[int]:
 
 
 def candidate_targets(di: Nuclide, k0: int, path: str, crosspath: str,
-                      include_radioactive: bool, warnings: list[str]) -> list[Target]:
+                      include_radioactive: bool, warnings: list[str],
+                      userpath: str = "") -> list[Target]:
     """Library targets with A_DI - 5 <= A <= A_DI + 5 whose ISOTOPIA window contains the DI.
 
     ISOTOPIA computes residuals for Z from Zcomp + 1 down to Zcomp - Zdepth and
     for A from Acomp down to Acomp - Adepth, with Zcomp = Ztarget + Zprojectile,
     Acomp = Atarget + Aprojectile, Zdepth = min(10, Ztarget - 1) and
-    Adepth = min(20, Atarget - 1) (reacinitial.f90, checkvalue.f90).
+    Adepth = min(20, Atarget - 1) (manual Sec. 6.1, keywords Zdepth and Adepth).
 
     A reaction can raise the mass number by at most Aprojectile (capture of
     the whole projectile), so a lighter target can only reach the DI if
     Atarget + Aprojectile >= A_DI. Targets that fail either window cannot
     produce the DI in the code; they are not run, and lighter targets
     dropped this way are reported in `warnings`.
+
+    With a user library (`userpath`, user.libs/ for --crosspath) the targets of both
+    libraries are candidates; each run then reads user tables first (crosspath y).
     """
     Zdi, Adi, _ = di
-    libdir = Path(crosspath) / PARSYM[k0]
-    if not libdir.is_dir():
-        raise SystemExit(f"cross-section library not found: {libdir}")
+    libdirs = [d for d in (Path(crosspath) / PARSYM[k0], Path(userpath) / PARSYM[k0] if userpath else None)
+               if d is not None and d.is_dir()]
+    if not libdirs:
+        raise SystemExit(f"cross-section library not found: {Path(crosspath) / PARSYM[k0]}")
     pattern = re.compile(r"^([A-Z][a-z]?)(\d{3})(m|n)?$")
     symbols = [s.strip() for s in NUC]
     targets = []
     too_light: list[str] = []
-    for entry in sorted(os.listdir(libdir)):
+    for entry in sorted(set().union(*(os.listdir(d) for d in libdirs))):
         m = pattern.match(entry)
         if not m or m.group(1) not in symbols:
             continue
@@ -499,6 +509,7 @@ def run_one(spec: RunSpec) -> dict:
     except (IsotopiaError, OSError, ValueError) as exc:
         row.update(status="error", note=" ".join(str(exc).split()))
         return row
+    row["user_tables"] = sorted(st.user_tables)       # tables read from user.libs/ (not in scan.csv)
     if spec.k0 > 1:                                   # Eback solved by ISOTOPIA from the thickness
         row.update(Eback_MeV=float(st.Eback), Leff_cm=float(st.Leff), stopping=st.stopping_model,
                    note=stop_note(st))
@@ -533,6 +544,20 @@ def run_one(spec: RunSpec) -> dict:
     return row
 
 
+USER_XS_LINE = ("Cross sections: user.libs/ first, the default library isotopia.libs/ for the rest "
+                "(--crosspath; tables used under Warnings)")
+
+
+def user_table_warnings(results: list[dict]) -> list[str]:
+    """Warnings naming the cross-section tables the runs took from user.libs/ (--crosspath)."""
+    used = sorted(set().union(*(r.get("user_tables", ()) for r in results)))
+    if not used:
+        return [("--crosspath: no table in user.libs/ was used; check that it follows the layout "
+                 "of isotopia.libs/ (see user.libs/README.md)")]
+    return [f"--crosspath: {len(used)} cross-section table(s) taken from user.libs/ instead of the "
+            "default library; data from the two sources need not be consistent: " + ", ".join(used)]
+
+
 def rate_unit(k0: int) -> str:
     """Unit of m_rate for projectile index k0 (matches ISOTOPIA's yield normalisation)."""
     return "g/(mA h)" if k0 > 1 else "g/(g h)"
@@ -553,6 +578,8 @@ def base_lines(t: Target, k0: int, args) -> list[str]:
     lines = [f"projectile {PARSYM[k0]}", f"element {nuc(t.Z).strip()}", f"mass {t.A}",
              f"Ibeam {args.ibeam}", f"Tirrad {args.tirrad}", f"Tcool {args.tcool}",
              f"thickness {args.thickness}"]     # charged particles: ISOTOPIA solves Eback from it
+    if args.crosspath:
+        lines.append("crosspath y")                    # user.libs/ first, the default for the rest
     if k0 == 1 and args.flux is not None:
         lines.append(f"fluxtotal {args.flux}")
     return lines
@@ -591,7 +618,7 @@ def build_specs(di: Nuclide, k0: int, targets: list[Target], grid: np.ndarray,
 # Step beam: energy that changes in steps during irradiation (--steps N)
 #
 # NEW PHYSICS relative to ISOTOPIA. ISOTOPIA's production equations (manual
-# Sec. 4, equations.f90) assume one constant beam energy. Here the beam is a step
+# Sec. 4, Eq. 4.2) assume one constant beam energy. Here the beam is a step
 # function: N steps, each at its own energy, whose switch times and energies are
 # optimised. Within a step every rate is constant, so the inventory obeys the
 # linear system dN/dt = M N, whose exact solution over a step of length dt is
@@ -750,7 +777,7 @@ def production_states(st: State, target: StateKey) -> tuple[dict[StateKey, float
     """Production rates P_i [atoms/s] into each (Z, A, I) state and target burnup P_T
     [atoms/s], from one ISOTOPIA run.
 
-    ISOTOPIA gives R_i [s^-1] per target atom (reactionrates.f90) for the N_0 atoms in
+    ISOTOPIA gives R_i [s^-1] per target atom (manual Eq. 4.20) for the N_0 atoms in
     the traversed length Leff, so P_i = N_0 R_i is the physical production rate. A
     nuclide with isomer-resolved cross sections has rates for is = 0, 1, 2 and a total
     (is = -1); only the resolved states are used, so the total is not counted twice.
@@ -870,7 +897,7 @@ def run_rates(spec: RunSpec) -> dict:
         out.update(status="error", note=" ".join(str(exc).split()))
         return out
     P, P_T = production_states(st, (t.Z, t.A, 0))
-    out.update(P=P, P_T=P_T, N0=float(st.N_0), Leff=float(st.Leff), t_irr=float(st.Tir), t_cool=float(st.Tco),
+    out.update(user_tables=sorted(st.user_tables), P=P, P_T=P_T, N0=float(st.N_0), Leff=float(st.Leff), t_irr=float(st.Tir), t_cool=float(st.Tco),
                Eback=float(st.Eback), note=stop_note(st),
                stopping=st.stopping_model if spec.k0 > 1 else None)
     return out
@@ -893,6 +920,8 @@ def run_step_search(args, di: StateKey, di_name: str, M_di: float, specs: list[R
             warnings.append(f"{PARSYM[spec.k0]}+{r['target']} at {r['Ebeam']} MeV: {r['note']}")
         by_target.setdefault((PARSYM[spec.k0], r["target"]), []).append(r)
     warnings.extend(stopping_warnings(results))
+    if args.crosspath:
+        warnings.extend(user_table_warnings(results))
     decay = DecayLibrary(path)
     rarity = RarityIndex(args.rarity) if args.rarity else None
     r_di = rarity.lookup(*di, args.rarity_basis) if rarity else None
@@ -966,6 +995,7 @@ def write_step_outputs(args, di_name: str, rows: list[dict], warnings: list[str]
                 f"step {args.de} MeV   thickness: {args.thickness} cm   Ibeam: {args.ibeam} mA   "
                 f"Tirrad: {args.tirrad}   Tcool: {args.tcool}")
     out = [f"Step-beam optimisation for {di_name}: {args.steps} energy steps", settings,
+           *([USER_XS_LINE] if args.crosspath else []),
            f"Objective: DI mass at {when}" + (f" x rarity weight ({args.rarity_basis})" if args.rarity else ""),
            "", STEP_ASSUMPTIONS]
     for r in ok:
@@ -1011,12 +1041,15 @@ Assumptions and limitations (step beam)
 """
 
 
-def library_emin(crosspath: str, k0: int, t: Target) -> float | None:
-    """Lowest energy in the target's non-elastic file (MT005, or MT003 for neutrons), MeV."""
+def library_emin(crosspath: str, k0: int, t: Target, userpath: str = "") -> float | None:
+    """Lowest energy in the target's non-elastic file (MT005, or MT003 for neutrons), MeV.
+
+    The user library's copy (`userpath`, user.libs/ for --crosspath) is read first, as in the runs.
+    """
     mt = "MT003" if k0 == 1 else "MT005"
     nucname = f"{nuc(t.Z).strip()}{t.A:03d}"
-    f = Path(crosspath) / PARSYM[k0] / nucname / "iaea.2026" / "tables" / "xs" / \
-        f"{PARSYM[k0]}-{nucname}-{mt}.iaea.2026"
+    rel = Path(PARSYM[k0]) / nucname / "iaea.2026" / "tables" / "xs" / f"{PARSYM[k0]}-{nucname}-{mt}.iaea.2026"
+    f = Path(userpath) / rel if userpath and (Path(userpath) / rel).exists() else Path(crosspath) / rel
     if not f.exists():
         return None
     for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1123,7 +1156,7 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
     beam = (f"Ibeam: {args.ibeam} mA   Tirrad: {args.tirrad}   Tcool: {args.tcool}   "
             f"exclusion list: {args.exclude or 'none'}")
     out = [f"Optimal route search for {di_name}", "", settings, beam,
-           f"Ranked by: {desc}", "", ASSUMPTIONS]
+           *([USER_XS_LINE] if args.crosspath else []), f"Ranked by: {desc}", "", ASSUMPTIONS]
 
     # Best energy per (projectile, target) under the chosen metric, then rank the routes.
     # The rarity weight is the same for every energy of a route, so it changes the
@@ -1215,6 +1248,8 @@ def parse_args(argv=None):
                     help="optimise a step-function beam with N energy steps (charged particles only); "
                          "uses full decay chains and a time-dependent solver")
     ap.add_argument("--seed", type=int, default=0, help="random seed of the step-beam optimiser (default 0)")
+    ap.add_argument("--crosspath", action="store_true",
+                    help="read cross sections from user.libs/ first, the default library for the rest")
     ap.add_argument("--jobs", type=int, default=1, help="parallel worker processes (default 1)")
     ap.add_argument("--out", default=None, help="output directory (default runs/optimal_route/<DI>)")
     args = ap.parse_args(argv)
@@ -1243,7 +1278,12 @@ def main(argv=None) -> int:
                         "(n, g); the ranking across those groups is not meaningful")
 
     paths = State()
-    machine(paths)                             # resolves ISOTOPIA_DIR / ISOTOPIA_LIBS
+    machine(paths)                             # files/ and isotopia.libs/ in this repository
+    userpath = user_directory() + "/" if args.crosspath else ""
+    if userpath and not os.path.isdir(userpath):
+        print(f"error: --crosspath needs the folder user.libs in this repository: {userpath}",
+              file=sys.stderr)
+        return 1
     try:
         M_di = molar_mass(paths.path, di[0], di[1])   # g/mol, from the decay library
     except LookupError as exc:
@@ -1261,12 +1301,13 @@ def main(argv=None) -> int:
     for p in dict.fromkeys(args.projectile):
         k0 = PARSYM.index(p)
         targets = candidate_targets(di, k0, paths.path, paths.crosspath,
-                                    args.include_radioactive, warnings)
+                                    args.include_radioactive, warnings, userpath)
         if not targets:
+            where = f"{paths.crosspath}{p}/" + (f" or {userpath}{p}/" if userpath else "")
             warnings.append(f"{p}: no candidate targets with A = {di[1] - MASS_WINDOW}..{di[1] + MASS_WINDOW} "
-                            f"in {paths.crosspath}{p}/")
+                            f"in {where}")
         for t in targets:
-            emin_lib = library_emin(paths.crosspath, k0, t)
+            emin_lib = library_emin(paths.crosspath, k0, t, userpath)
             if emin_lib is not None and k0 != 1 and args.emin < emin_lib:
                 warnings.append(f"{p}+{t.name}: library cross sections start at {emin_lib:g} MeV; "
                                 "lower beam energies give zero reaction rates")
@@ -1289,6 +1330,8 @@ def main(argv=None) -> int:
         if r["status"] == "error" or r.get("note", "").startswith(BEAM_STOPS):
             warnings.append(f"{r['projectile']}+{r['target']} at {r.get('Ebeam_MeV')} MeV: {r['note']}")
     warnings.extend(stopping_warnings(rows))
+    if args.crosspath:
+        warnings.extend(user_table_warnings(rows))
     if args.rarity:
         apply_rarity(rows, di, RarityIndex(args.rarity), args.rarity_basis, METRICS[args.metric][0], warnings)
 

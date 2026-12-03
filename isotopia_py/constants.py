@@ -1,4 +1,4 @@
-"""Constants and basic particle/nuclide properties (constants.f90, reacinitial.f90)."""
+"""Constants and basic particle/nuclide properties, with ISOTOPIA 2.23's values."""
 from __future__ import annotations
 
 from .fortran import S
@@ -17,12 +17,12 @@ PARNAME = ["gamma", "neutron", "proton", "deuteron", "triton", "helium-3", "alph
 PARSYM = ["g", "n", "p", "d", "t", "h", "a"]
 PARZ = [0, 0, 1, 1, 1, 2, 2]
 PARA = [0, 1, 1, 2, 3, 3, 4]
-# parmass is real(dbl) in Fortran, but initialized from single-precision literals.
+# parmass is real(dbl) in ISOTOPIA 2.23, but initialized from single-precision literals.
 PARMASS = [float(S(m)) for m in
            (0.0, 1.00866491574, 1.00782495281, 2.01410195518, 3.01604916211,
             3.01602879487, 4.00260293529)]
 
-# Element symbols, padded to two characters as in the Fortran (index Z-1).
+# Element symbols, padded to two characters as in ISOTOPIA 2.23 (index Z-1).
 NUC = [
     "H ", "He", "Li", "Be", "B ", "C ", "N ", "O ", "F ", "Ne",
     "Na", "Mg", "Al", "Si", "P ", "S ", "Cl", "Ar", "K ", "Ca", "Sc", "Ti", "V ", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
@@ -35,14 +35,14 @@ NUC = [
 
 
 def nuc(z: int) -> str:
-    """Two-character element symbol for Z (Fortran nuc(Z))."""
+    """Two-character element symbol for Z (ISOTOPIA 2.23's nuc(Z))."""
     if z > NUMZ:
         raise ValueError(f"no element symbol for Z = {z}: ISOTOPIA covers Z = 1-{NUMZ}")
     return NUC[z - 1]
 
 
-# Stopping-power models for the keyword 'stopping' (not in the Fortran): SRIM tables
-# (isotopia_py/srim_tables) or the Fortran's Bethe-Bloch formula (stoppingpower.f90).
+# Stopping-power models for the keyword 'stopping' (not in ISOTOPIA 2.23): SRIM tables
+# (isotopia_py/srim_tables) or ISOTOPIA's Bethe-Bloch formula (manual Eqs. 4.29-4.32).
 STOPPING_MODELS = ("srim", "bethe")
 
 # Isomer symbols, indexed by is = -1 (total), 0 (ground), 1, 2.
@@ -94,7 +94,7 @@ QELEM = S(1.602176634e-19)
 # ed. (2006), Table 15.8 (the CRC gives none); 3 significant figures, as a is.
 #
 # None (density must be given): Z = 100-118 (Fm to Og). No density has been
-# measured for these, nor lattice parameters; the Fortran values were 13.5 placeholders.
+# measured for these, nor lattice parameters; ISOTOPIA 2.23's values were 13.5 placeholders.
 RHOTABLE = [None if r is None else S(r) for r in (
     0.00008240, 0.0001636, 0.534, 1.85, 2.34, 2.2, 0.001145, 0.001308, 0.001553, 0.0008248,  # Z 1-10: H-Ne
     0.97, 1.74, 2.70, 2.3296, 2.16, 2.07, 0.002898, 0.001633, 0.89, 1.54,  # Z 11-20: Na-Ca
@@ -110,9 +110,10 @@ RHOTABLE = [None if r is None else S(r) for r in (
     None, None, None, None, None, None, None, None,  # Z 111-118: Rg-Og
 )]
 
-# The Fortran rhotable (reacinitial.f90) for Z = 1-118, unchanged, including
+# ISOTOPIA 2.23's built-in density table (manual Sec. 6.1, keyword rho) for Z = 1-118,
+# unchanged, including
 # neon at 9.0e-3 and the 13.5 placeholders. Used only to check the port against
-# the Fortran sample outputs (tests/test_samples.py); do not use it for new
+# ISOTOPIA 2.23's sample outputs (tests/test_samples.py); do not use it for new
 # calculations.
 RHOTABLE_FORTRAN = [S(r) for r in (
     8.99e-5, 1.79e-4, 0.534, 1.85, 2.34, 2.267, 1.25e-3, 1.43e-3, 1.70e-3, 9.0e-3,  # Z 1-10: H-Ne
@@ -162,7 +163,7 @@ def allotrope_warning(z: int, rho) -> list[str]:
                  " set the keyword 'rho' to use another value.")
     return lines
 
-# Time units in seconds (single precision in the Fortran)
+# Time units in seconds (single precision in ISOTOPIA 2.23)
 MINUTESEC = S(60.0)
 HOURSEC = S(60.0) * MINUTESEC
 DAYSEC = S(24.0) * HOURSEC

@@ -39,17 +39,41 @@ All 92 elements from H to U, the targets SRIM accepts (it takes no heavier eleme
   about 20% between neighbouring elements, Pb and Bi included, so treat the low-energy end
   as rough.
 
+## Alloys
+
+`p`, `d`, `t`, `h` and `a` in the alloys of `alloys.csv`: `<particle>_in_<alloy>.txt`, e.g.
+`p_in_SS316.txt`. `alloys.csv` holds each alloy's density, mean atomic mass and sources;
+`alloy_composition.csv` its elements. 29 alloys are defined (aluminum alloys, brass, bronze,
+Inconel 600/625/718, stainless steels, HT9, Ti-6Al-4V, Zircaloy-2 and -4), each with tables
+for all five particles. SR Module accepted the alloys with more than 12 elements (IN625 13,
+HT9 14, IN718 15).
+
+- **Composition:** PNNL-15870 Rev. 2 (2021) weight fractions; the material number and PNNL's
+  basis for each are in `composition_source`. Only alloys PNNL lists are included.
+- **Atom fractions** for SRIM: x_i = (w_i/M_i) / Σ_j (w_j/M_j), with the CIAAW atomic weights
+  of the element tables; PNNL's printed values are kept in `pnnl_atom_fraction` (they agree,
+  except for Li and B, where PNNL uses the midpoints of the CIAAW intervals). **Mean atomic
+  mass** 1 / Σ (w_i/M_i). **Density** as PNNL prints it.
+- **SRIM:** compound correction 1 (none), so SRIM adds the element stoppings by Bragg's rule.
+  Stopping is per average atom; convert with the alloy's density and mean atomic mass.
+- **Check:** each alloy table equals the atom-weighted sum of the element tables to 0.07%
+  (the 4 printed digits), for all five projectiles.
+- Made with `scripts/srim/make_alloy_tables.py` (run on Windows, SRIM-2013 SR Module).
+- **Used for** capsule layers: `layer <n> SS316 <thickness>` (main README, item 15).
+- SRIM accepts up to 12 elements per layer in TRIM; IN625, HT9 and IN718 have 13 to 15. The
+  script reports any alloy for which SR Module gives no table.
+
 ## SRIM settings
 
 | SR.IN field | Value |
 |---|---|
-| Ion | ISOTOPIA's `parZ` and `parmass` (`constants.f90` lines 46 and 48): p = Z 1, 1.00782495281 u; d = Z 1, 2.01410195518 u; t = Z 1, 3.01604916211 u; h = Z 2, 3.01602879487 u; a = Z 2, 4.00260293529 u. SRIM labels them "Hydrogen" and "Helium" in the header. |
+| Ion | ISOTOPIA's `PARZ` and `PARMASS` (`isotopia_py/constants.py`): p = Z 1, 1.00782495281 u; d = Z 1, 2.01410195518 u; t = Z 1, 3.01604916211 u; h = Z 2, 3.01602879487 u; a = Z 2, 4.00260293529 u. SRIM labels them "Hydrogen" and "Helium" in the header. |
 | Target mass | `mass_u` in the group's `element_data.csv`: CIAAW standard atomic weight (abridged value where CIAAW gives an interval) |
 | Density | `density_g_cm3` in `element_data.csv`: 25 °C, gases at 101.325 kPa. Equal to `constants.RHOTABLE` (checked in `tests/test_srim.py`). |
 | Phase | SRIM gas flag for H, He, N, O, F, Ne, Cl, Ar, Kr, Xe, Rn; solid for all others |
 | Compound correction | 1 (none; single elements) |
 | Stopping units | eV/(1E15 atoms/cm2) (SR Module code 7) |
-| Energies | 1 keV to 250 MeV (ISOTOPIA's beam limit, `checkvalue.f90` line 102), on SRIM's own grid: 142 energies, the same in every file. The first prints as "999.999 eV". |
+| Energies | 1 keV to 250 MeV (ISOTOPIA's beam limit, manual Sec. 6.1), on SRIM's own grid: 142 energies, the same in every file. The first prints as "999.999 eV". |
 
 Allotropes use the data-sheet defaults: graphite C, red P, alpha S, gray Se, white Sn
 (gray As, gray Sb).
@@ -80,7 +104,7 @@ on density. Range and straggling depend on SRIM's density and are not used.
   header matches the sheet.
 - Our conversion to MeV/cm matches the MeV/mm factor SRIM prints in each file, to its 5 digits
   (`tests/test_srim.py`).
-- Electronic stopping vs ISOTOPIA's Bethe-Bloch (`stoppingpower.f90`) at 50–250 MeV, Z ≥ 13:
+- Electronic stopping vs ISOTOPIA's Bethe-Bloch (manual Eq. 4.29) at 50–250 MeV, Z ≥ 13:
   - p: 0.967–1.026
   - d: 0.949–1.027
   - t: 0.936–1.025
@@ -88,7 +112,7 @@ on density. Range and straggling depend on SRIM's density and are not used.
   - a: 0.934–1.029
 
   For Z < 13, SRIM is higher than ISOTOPIA's Bethe-Bloch by up to 17% (protons in H),
-  because `stoppingpower.f90` uses its Z ≥ 13 mean-excitation-energy formula for every
+  because ISOTOPIA uses its Z ≥ 13 mean-excitation-energy formula (manual Eq. 4.32) for every
   element.
 - **Velocity scaling:** ions of the same charge at the same velocity have the same electronic
   stopping. The d and t tables at energy E × m/m_p agree with the p table at E, and He-3 with

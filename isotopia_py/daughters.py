@@ -7,7 +7,7 @@ computes its reaction rates, for the matrix solver (``irradiation.irradiate``).
 How the rates are computed
 --------------------------
 ISOTOPIA computes every reaction rate as a weighted sum over an energy grid
-(reactionrates.f90 lines 83-221 and 235-266; manual Eq. 4.11 and 4.20-4.22):
+(rates.py; manual Eq. 4.11 and 4.20-4.22):
 
     R = scale * sum_k w_k sigma(E_k) * 1e-27        (sigma in mb, R in s^-1)
 
@@ -35,9 +35,9 @@ Physics assumptions (MIDAS Status Update, slide 40):
   target (team decision, 19 Nov 2026; see ``burnup_file``): the non-elastic
   cross section (MT005) for charged particles and photons, and for neutrons
   the total cross section (MT001), elastic scattering included, or MT003
-  without self-shielding. ISOTOPIA's comments say non-elastic for neutrons
-  too, but its file reread (reactionrates.f90 lines 233-236; crosssections.f90
-  lines 86-89) leaves the total in place. Reactions that leave the nuclide
+  without self-shielding. ISOTOPIA 2.23's source says non-elastic for neutrons
+  too, but the order in which it reads the files (kept in data.crosssections)
+  leaves the total in place. Reactions that leave the nuclide
   unchanged (inelastic, and for neutrons also elastic, scattering) count as
   burnup but are not products, so atoms leave the bookkeeping while a nuclide
   is hit; a warning says how much.
@@ -74,6 +74,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import xslibrary
 from .constants import AVOGADRO, PARSYM, nuc
 from .data import _read_xs_table
 from .decaylib import OUTSIDE, DecayLibrary, Nuclide, label
@@ -138,7 +139,7 @@ class RateGrid:
         """Reaction rate [s^-1] for a cross section given at energies E [MeV] in mb.
 
         Linear interpolation onto the grid, zero outside the tabulated range,
-        as reactionrates.f90 does (lines 244-256).
+        as rates.py does.
         """
         E, xs = np.asarray(E, dtype=float), np.asarray(xs, dtype=float)
         if len(E) < 2:
@@ -151,7 +152,7 @@ class RateGrid:
 def rate_grid(st) -> RateGrid:
     """Rebuild the grid and weights of ``rates._reactionrates`` after a port run.
 
-    Mirrors reactionrates.f90 lines 83-221 (rates.py, ``_reactionrates``):
+    Mirrors ``rates._reactionrates``:
     the same spectra, stopping power, self-shielding and scale, from the
     State that run left behind.
 
@@ -211,7 +212,7 @@ def _name(nuclide: Nuclide) -> str:
 
 
 def tables_dir(st, nuclide: Nuclide) -> str:
-    """Library folder of ``nuclide`` as a target for this projectile (checkfiles.f90 layout)."""
+    """Library folder of ``nuclide`` as a target for this projectile (layout of manual Sec. 5.3)."""
     return f"{st.crosspath.rstrip()}{PARSYM[st.k0]}/{_name(nuclide)}/{st.libname}/tables/"
 
 
@@ -219,7 +220,7 @@ def burnup_file(st, nuclide: Nuclide) -> str:
     """Cross-section file ISOTOPIA's R_T comes from, for ``nuclide`` as a target.
 
     The last file data.py ``crosssections(0, 0, -1)`` reads before the rate is
-    summed (crosssections.f90 lines 82-89; reactionrates.f90 lines 233-236):
+    summed in ``rates._reactionrates``:
     MT001 (total) for neutrons with self-shielding, MT003 for neutrons
     without, MT005 (non-elastic) for every other projectile.
     """
@@ -244,7 +245,9 @@ def _residual_files(st, nuclide: Nuclide) -> tuple[dict[Nuclide, str], dict[tupl
     pattern = re.compile(rf"{PARSYM[st.k0]}-{_name(nuclide)}-rp(\d{{3}})(\d{{3}})([gmn]?)"
                          rf"\.{re.escape(st.libname)}$")
     totals, states = {}, {}
-    for f in sorted(os.listdir(folder)):
+    # The default library and the user library (user.libs/, crosspath y) combined; each file
+    # is read from the user library when it has it (xslibrary.resolve, in _channel_rates)
+    for f in sorted(xslibrary.names(st, folder) or ()):
         m = pattern.match(f)
         if m:
             z, a, letter = int(m[1]), int(m[2]), _STATE_LETTER[m[3]]
@@ -265,14 +268,14 @@ def _channel_rates(st, grid: RateGrid, nuclide: Nuclide):
     Returns (burnup rate, product rates, rate back to the nuclide itself,
     {(Z, A): sum of the state rates / rate of the total file}).
     """
-    path = burnup_file(st, nuclide)
+    path = xslibrary.resolve(st, burnup_file(st, nuclide))   # user's copy first
     if not os.path.isfile(path):
         return None
     loss = grid.rate(*_xs_table(path))
     files, split_totals = _residual_files(st, nuclide)
     products, own, by_za = {}, 0.0, {}
     for product, path in files.items():
-        rate = grid.rate(*_xs_table(path))
+        rate = grid.rate(*_xs_table(xslibrary.resolve(st, path)))
         by_za[product[:2]] = by_za.get(product[:2], 0.0) + rate
         if product == nuclide:
             own = rate
@@ -280,7 +283,7 @@ def _channel_rates(st, grid: RateGrid, nuclide: Nuclide):
             products[product] = rate
     split = {}
     for za, path in split_totals.items():
-        total = grid.rate(*_xs_table(path))
+        total = grid.rate(*_xs_table(xslibrary.resolve(st, path)))
         if total > 0:
             split[za] = by_za.get(za, 0.0) / total
     return loss, products, own, split
@@ -329,7 +332,7 @@ def check_rate_grid(st, grid: RateGrid) -> None:
             checks[(z, a, is_)] = (f"{folder}residual/{PARSYM[st.k0]}-{_name(target)}-rp"
                                    f"{z:03d}{a:03d}{letter}.{st.libname}")
     for key, path in checks.items():
-        mine, port = grid.rate(*_xs_table(path)), float(st.reaction_rate[key])
+        mine, port = grid.rate(*_xs_table(xslibrary.resolve(st, path))), float(st.reaction_rate[key])
         if abs(mine - port) > GRID_RTOL * abs(port):
             raise RateGridError(f"rebuilt weights give {mine:.7e} s^-1 for {key} ({path}); "
                                 f"the port computed {port:.7e} s^-1")
@@ -479,6 +482,8 @@ def hit_reactions(st, irr: Irradiation, window: Window,
     # Warnings: what is not hit, what leaves the window, what does not balance.
     warnings = []
     library_dir = f"{st.crosspath.rstrip()}{PARSYM[st.k0]}/"
+    if st.userpath:
+        library_dir += f" (or the user library {st.userpath}{PARSYM[st.k0]}/)"
     if missing:
         warnings.append(f"Missing cross sections: {len(missing)} nuclide(s) in the window that "
                         f"are stable or live a day or longer have no cross sections in "
@@ -518,7 +523,7 @@ def port_window(st) -> Window:
     """The port's own window (Zdepth, Adepth) around the target, as a ``Window``.
 
     ISOTOPIA tracks Z from Zcomp+1 down to Zcomp+1-Zdepth and A from Acomp down to
-    Acomp-Adepth (equations.f90); this is the default network for double hitting, so
+    Acomp-Adepth (kinetics.equations); this is the default network for double hitting, so
     every nuclide the port writes out can be hit and nothing outside it is tracked.
     """
     z_lo, z_hi = st.Zcomp + 1 - st.Zdepth, st.Zcomp + 1

@@ -4,7 +4,7 @@
    solutions of manual Eq. 4.1 with reactions on the target only.
 2. Compatibility mode against the port's kinetics.equations on a made-up
    State: double-counted feeding, cooling feeding order and isomers.
-3. Sample cases (need isotopia/ and isotopia.libs/, else skipped):
+3. Sample cases (need samples/, files/ and isotopia.libs/ in this repository, else skipped):
    * compatibility mode against the port, every nuclide and time, all samples;
    * full mode against the port for products that neither code feeds by decay;
    * warnings and missing-data handling.
@@ -167,7 +167,7 @@ def test_from_state_with_zero_burnup():
 # ----------------------------------------------------------------------------
 
 def synthetic_state(flagdecay=True):
-    """A State with the feeding cases of equations.f90, ready for kinetics.equations.
+    """A State with the feeding cases of kinetics.equations, ready for it to run.
 
     Target Ne-20-like (Z=10, A=20); products:
     P (11,19) beta-plus parent of D, computed before D -> feeds in both phases;
@@ -219,11 +219,11 @@ def test_port_feeders_reproduce_defects():
 
 needs_samples = pytest.mark.skipif(
     not (LIBS.is_dir() and SAMPLES.is_dir() and DECAY_DIR.is_dir()),
-    reason="needs isotopia/ (samples, decay data) and isotopia.libs/")
+    reason="needs samples/, files/decay and isotopia.libs/ in this repository")
 
 
 def port_exact(st, key, it) -> float:
-    """The port's closed-form equations (equations.f90) for ``key`` at grid point ``it``,
+    """The port's closed-form equations (kinetics.equations) for ``key`` at grid point ``it``,
     evaluated with 40 significant digits from the same float32 inputs.
 
     Used only to decide who is right where the port and compatibility mode
@@ -349,15 +349,15 @@ def _irradiate_without_target_feeding(irr, times, library):
     return net, atoms
 
 
-# (Z, A) of the nuclides with a third isomer ('O') in isotopia/files/decay: their
-# ground state gets the third isomer's half-life in decaydata.f90 (lines 73-75).
+# (Z, A) of the nuclides with a third isomer ('O') in files/decay: their ground state
+# gets the third isomer's half-life in data.decaydata, as in ISOTOPIA 2.23.
 THIRD_ISOMER_DEFECT = {(30, 61), (47, 95)}
 
 
 @needs_samples
 def test_port_gives_zn61_its_third_isomer_half_life():
-    """Documents the decaydata.f90 defect: Zn-61 ground state, 89.1 s in the library,
-    gets the 0.13 s of its third isomer in the Fortran reference output."""
+    """Documents ISOTOPIA 2.23's decay-data defect, kept in data.decaydata: Zn-61 ground
+    state, 89.1 s in the library, gets the 0.13 s of its third isomer in the reference output."""
     library = DecayLibrary()
     act = (SAMPLES / "p-Ga000-Ge068" / "org" / "Zn061.act").read_text(encoding="utf-8")
     port_half_life = float(act.split("Half-life [s]:")[1].split()[0])
@@ -373,16 +373,16 @@ def test_full_mode_matches_port_where_nothing_is_fed(case, tmp_path, monkeypatch
 
     Compared, with decay back into the target switched off (see
     _irradiate_without_target_feeding): product states that the full decay
-    network does not feed and that equations.f90 does not feed either, plus
+    network does not feed and that kinetics.equations does not feed either, plus
     the target when it is stable.
-    Fed products differ by design (defects 1-4) and are covered by the
+    Fed products differ by design (defects 1-4 in isotopia_compat.py) and are covered by the
     closed-form tests above. Also skipped:
     * states with no decay-library entry. The port copies the ground state's
-      half-life to such an isomer (decaydata.f90 line 132); the matrix uses
+      half-life to such an isomer (data.decaydata); the matrix uses
       library data only and warns (test_full_mode_stops_on_missing_decay_data);
     * nuclides whose port decay constant is not the library's. The only
       known cause is a third isomer (letter O in the library), which
-      decaydata.f90 lines 73-75 store as the ground state; any other
+      data.decaydata stores as the ground state; any other
       disagreement fails the test.
     """
     library = DecayLibrary()

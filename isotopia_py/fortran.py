@@ -128,12 +128,12 @@ def tab(record: str, col: int, text: str) -> str:
 def time_breakdown(T, yearsec, daysec, hoursec, minutesec, single: bool) -> list[int]:
     """Split a time in seconds into years, days, hours, minutes, seconds.
 
-    The Fortran repeats ``TT = TT - n * unitsec`` in single or double
+    ISOTOPIA 2.23 repeats ``TT = TT - n * unitsec`` in single or double
     precision depending on how TT is declared; ``single`` selects which.
     """
     # The unit lengths are single precision, so n * unitsec is a single-
-    # precision product even when TT itself is double (verified against the
-    # Fortran output).
+    # precision product even when TT itself is double (verified against
+    # ISOTOPIA 2.23's output).
     units = (S(yearsec), S(daysec), S(hoursec), S(minutesec))
     TT = S(T) if single else float(T)
     out = []
@@ -263,13 +263,13 @@ def list_reals(line: str, n: int) -> list[float]:
 
 
 # ----------------------------------------------------------------------------
-# Numerical routines (locate.f90, pol1.f90)
+# Numerical routines of ISOTOPIA 2.23 (table search and linear interpolation)
 # ----------------------------------------------------------------------------
 
 def locate(xx, ib: int, ie: int, x) -> int:
-    """Find j such that xx(j) <= x < xx(j+1); a literal port of locate.f90.
+    """Find j such that xx(j) <= x < xx(j+1), by bisection as in ISOTOPIA 2.23.
 
-    ``xx`` is indexed like the Fortran array (index 0 is a real element).
+    ``xx`` is indexed like ISOTOPIA 2.23's array (index 0 is a real element).
     """
     if ib > ie:
         return 0
@@ -290,7 +290,7 @@ def locate(xx, ib: int, ie: int, x) -> int:
 
 
 def pol1(x1, x2, y1, y2, x):
-    """First-order interpolation in single precision (pol1.f90)."""
+    """First-order interpolation in single precision, as in ISOTOPIA 2.23."""
     x1, x2, y1, y2, x = S(x1), S(x2), S(y1), S(y2), S(x)
     with np.errstate(all="ignore"):
         fac = (x - x1) / (x2 - x1)

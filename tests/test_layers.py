@@ -16,7 +16,7 @@ from isotopia_py.constants import RHOTABLE
 from isotopia_py.energyloss import RangeTable
 from isotopia_py.inputdeck import checkvalue, read_keywords, readinput
 from isotopia_py.run import reacinitial
-from isotopia_py.state import IsotopiaError, State
+from isotopia_py.state import IsotopiaError, MissingCrossSectionError, State
 
 run_module = importlib.import_module("isotopia_py.run")  # the module, not the function
 MO100 = ("projectile p", "element Mo", "mass 100")
@@ -260,11 +260,11 @@ def test_each_reached_layer_is_run_as_a_natural_target(monkeypatch, tmp_path):
     st.outdir, st.out = str(tmp_path), io.StringIO()
     decks = []
 
-    def missing_library(deck, out=None, outdir="."):
+    def missing_abundance(deck, out=None, outdir="."):
         decks.append((deck, outdir))
-        raise IsotopiaError(" ISOTOPIA-error: Cross section file does not exist: x")
+        raise IsotopiaError(" ISOTOPIA-error: Abundance file does not exist: x")
 
-    monkeypatch.setattr(run_module, "run", missing_library)
+    monkeypatch.setattr(run_module, "run", missing_abundance)
     run_module.layer_production(st, lines)
     al, cu, _ = sorted(st.layers, key=lambda layer: layer.number)
     # one run per layer the beam reaches, in its own folder, with the beam lines kept
@@ -284,11 +284,68 @@ def test_each_reached_layer_is_run_as_a_natural_target(monkeypatch, tmp_path):
     ]
     # the beam stops in the Cu layer, so that run is given the thickness
     assert f"Ebeam {cu.E_in!r}" in decks[1][0] and "thickness 0.3" in decks[1][0]
-    # missing data are a warning in the main output, not an error
+    # other missing data (here the abundances) are a warning in the main output, not an error
+    text = st.out.getvalue()
+    assert "ISOTOPIA-warning: no production calculated for layer 1 (Al):" in text
+    assert "Abundance file does not exist: x" in text
+    assert "Layer 4 (Al): not reached by the beam, no production" in text
+
+
+def test_layer_without_cross_sections_is_a_warning(monkeypatch, tmp_path):
+    st = _setup(*MO100, "Ebeam 18.", "Ibeam 0.15", "thickness 0.02",
+                "layer 1 Al 0.0254", "layer 2 target")
+    st.outdir, st.out = str(tmp_path), io.StringIO()
+
+    def missing_library(deck, out=None, outdir="."):
+        raise MissingCrossSectionError(" ISOTOPIA-error: Cross section file does not exist: x")
+
+    monkeypatch.setattr(run_module, "run", missing_library)
+    run_module.layer_production(st, [*MO100, "Ebeam 18."])   # does not raise
     text = st.out.getvalue()
     assert "ISOTOPIA-warning: no production calculated for layer 1 (Al):" in text
     assert "Cross section file does not exist: x" in text
-    assert "Layer 4 (Al): not reached by the beam, no production" in text
+
+
+def test_target_abundance_file_does_not_reach_the_layers(monkeypatch, tmp_path):
+    """An enriched target ('mass 0' + 'abundance <file>') leaves the layers natural.
+
+    Before the fix, the target's abundance file was copied into each layer's input, so an
+    Al layer next to an enriched Ag target was given the Ag mass numbers (Al107, Al109).
+    """
+    # A made-up enrichment, in the abundance-file format (2i4, f11.6): Z, A, percent
+    abfile = tmp_path / "ag_enriched"
+    abfile.write_text("  47 107  99.000000\n  47 109   1.000000\n")
+    lines = [
+        "projectile p",
+        "element Ag",
+        "mass 0",
+        f"abundance {abfile}",
+        "Ebeam 30.",
+        "thickness 0.005",
+        "layer 1 Al 0.01",
+        "layer 2 target",
+        "layer 3 Al 0.01",
+    ]
+    st = _setup(*lines)
+    st.outdir, st.out = str(tmp_path), io.StringIO()
+    # the target itself uses the file
+    assert [st.isotope[k] for k in range(1, st.isonum + 1)] == [107, 109]
+    decks = []
+
+    def missing_library(deck, out=None, outdir="."):
+        decks.append(deck)
+        raise IsotopiaError(" ISOTOPIA-error: Cross section file does not exist: x")
+
+    monkeypatch.setattr(run_module, "run", missing_library)
+    run_module.layer_production(st, lines)
+    assert len(decks) == 2
+    # each layer reads its isotopes from files/abundance, exactly as a bare natural Al target
+    natural_al = _setup("projectile p", "element Al", "mass 0", "Ebeam 30.")
+    expected = [natural_al.isotope[k] for k in range(1, natural_al.isonum + 1)]
+    for deck in decks:
+        assert not any(line.split()[0] == "abundance" for line in deck)
+        layer = _setup(*deck)
+        assert [layer.isotope[k] for k in range(1, layer.isonum + 1)] == expected
 
 
 # ---------------------------------------------------------------------------------------------

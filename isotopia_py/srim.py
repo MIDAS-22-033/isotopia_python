@@ -1,10 +1,11 @@
-"""SRIM stopping tables for ISOTOPIA projectiles in the natural elements (new; not in the Fortran).
+"""SRIM stopping tables for ISOTOPIA projectiles in the natural elements (new in this port).
 
 The tables in ``srim_tables/<particle>/<particle>_in_<Symbol>.txt`` (e.g. ``srim_tables/p/p_in_Ni.txt``)
 are SRIM SR Module output for protons (``p``), deuterons (``d``), tritons (``t``), helium-3
 (``h``) and alphas (``a``) in the 84 elements that have a
 CIAAW standard atomic weight and in the radioactive elements up to U (all 92 from H to U),
-from 1 keV to 250 MeV. ``srim_tables/README.md`` gives how they were
+from 1 keV to 250 MeV, and in the alloys of ``srim_tables/alloys.csv`` (``load_alloy_table``,
+stopping per average atom). ``srim_tables/README.md`` gives how they were
 made, and ``srim_tables/index.csv`` lists the density and atomic mass each one was made with.
 
 The tables give stopping *per atom*, epsilon(E), in eV/(1E15 atoms/cm2). It depends on the
@@ -28,7 +29,7 @@ Assumptions and limits
 - Energies outside the table (below ~1 keV or above 250 MeV) raise ValueError; nothing is
   extrapolated.
 - Used by rates.setup_stopping: SRIM is the default stopping power of a charged-particle run
-  where a table exists (keyword 'stopping'). The Fortran's Bethe-Bloch formula stays available.
+  where a table exists (keyword 'stopping'). ISOTOPIA 2.23's Bethe-Bloch formula stays available.
 
 Reference: J. F. Ziegler, M. D. Ziegler and J. P. Biersack, "SRIM - The stopping and range of
 ions in matter (2010)", Nucl. Instrum. Methods B 268, 1818 (2010), doi:10.1016/j.nimb.2010.02.091.
@@ -50,7 +51,7 @@ TABLE_DIR = Path(__file__).with_name("srim_tables")
 PARTICLES = ("p", "d", "t", "h", "a")
 
 # Avogadro constant, mol^-1 (exact, SI 2019), in double precision. constants.AVOGADRO is the
-# Fortran's single-precision copy, kept there for digit-identical sample output.
+# single-precision copy ISOTOPIA 2.23 uses, kept there for digit-identical sample output.
 N_A = 6.02214076e23
 
 # SRIM energy units -> MeV
@@ -64,16 +65,16 @@ _E_UNIT = {"eV": 1e-6, "keV": 1e-3, "MeV": 1.0, "GeV": 1e3}
 
 @dataclass(frozen=True)
 class StoppingTable:
-    """SRIM stopping per atom for one projectile in one element.
+    """SRIM stopping per atom for one projectile in one element or alloy.
 
     Attributes
     ----------
     particle : str
         ISOTOPIA projectile symbol: 'p', 'd', 't', 'h' (helium-3) or 'a'.
     Z : int
-        Atomic number of the target element.
+        Atomic number of the target element; 0 for an alloy.
     symbol : str
-        Element symbol of the target.
+        Element symbol of the target, or the alloy name (e.g. 'SS316').
     energy : numpy.ndarray
         Projectile kinetic energies of the table rows, MeV (increasing).
     electronic, nuclear : numpy.ndarray
@@ -86,6 +87,9 @@ class StoppingTable:
         Atoms per cm3 SRIM used, atoms/cm3 (from the file header; = N_A * density / mass).
     path : pathlib.Path
         File the table was read from.
+    composition : tuple of (str, int, float)
+        Target composition from the file header: (element symbol, Z, atom percent) per element.
+        For an alloy the stopping is per average atom of this mix.
     """
 
     particle: str
@@ -98,6 +102,7 @@ class StoppingTable:
     srim_density: float
     srim_atom_density: float
     path: Path
+    composition: tuple = ()
 
     @property
     def emin(self) -> float:
@@ -195,8 +200,9 @@ def read_table(path: str | Path, particle: str) -> StoppingTable:
     Parameters
     ----------
     path : str or pathlib.Path
-        SRIM output file. Its stopping units must be eV/(1E15 atoms/cm2), and the target
-        must be a single element.
+        SRIM output file. Its stopping units must be eV/(1E15 atoms/cm2). The target is one
+        element, or several (an alloy); an alloy table takes its name from the file name
+        ``<particle>_in_<name>.txt``.
     particle : str
         ISOTOPIA projectile symbol the table is for ('p', 'd', 't', 'h' or 'a'). The ion Z and mass in the
         header must match ISOTOPIA's (constants.PARZ, constants.PARMASS) to the printed digits.
@@ -234,11 +240,13 @@ def read_table(path: str | Path, particle: str) -> StoppingTable:
     # Target composition block: the rows between "Target  Composition" and "Bragg Correction"
     block = text.partition("Target  Composition")[2].partition("Bragg Correction")[0]
     targets = _TARGET.findall(block)
-    if len(targets) != 1:
-        raise ValueError(
-            f"{path.name}: target must be a single element (found {len(targets)})"
-        )
-    symbol, z = targets[0][0], int(targets[0][1])
+    if not targets:
+        raise ValueError(f"{path.name}: no target composition in the header")
+    composition = tuple((sym, int(z), float(pct)) for sym, z, pct, _ in targets)
+    if len(targets) == 1:
+        symbol, z = targets[0][0], int(targets[0][1])
+    else:                                    # alloy: label from the file name, Z = 0
+        symbol, z = path.stem.partition("_in_")[2] or path.stem, 0
 
     # Table rows: energy (converted to MeV), electronic and nuclear stopping per atom
     rows = _ROW.findall(text)
@@ -258,6 +266,7 @@ def read_table(path: str | Path, particle: str) -> StoppingTable:
         srim_density=float(density[1]),
         srim_atom_density=float(density[2]),
         path=path,
+        composition=composition,
     )
 
 
@@ -314,3 +323,78 @@ def table_inputs(table_dir: str | Path | None = None) -> dict[int, dict[str, str
         Path(table_dir or TABLE_DIR) / "index.csv", encoding="utf-8-sig", newline=""
     ) as fh:
         return {int(r["Z"]): r for r in csv.DictReader(fh)}
+
+
+# ---------------------------------------------------------------------------------------------
+# Alloys (srim_tables/alloys.csv and alloy_composition.csv)
+# ---------------------------------------------------------------------------------------------
+
+
+def alloy_inputs(table_dir: str | Path | None = None) -> dict[str, dict]:
+    """Definitions of the shipped alloy tables, by alloy name.
+
+    Parameters
+    ----------
+    table_dir : str or pathlib.Path, optional
+        Folder holding ``alloys.csv`` and ``alloy_composition.csv``; default: the shipped tables.
+
+    Returns
+    -------
+    dict
+        name -> the alloys.csv row as strings ('density_g_cm3' in g/cm3, 'mean_mass_u' in u,
+        sources, flag), plus 'elements': a list of alloy_composition.csv rows ('Z', 'symbol',
+        'weight_fraction', 'atom_fraction', 'mass_u') in order of Z.
+    """
+    folder = Path(table_dir or TABLE_DIR)
+    with open(folder / "alloys.csv", encoding="utf-8-sig", newline="") as fh:
+        alloys = {r["alloy"]: dict(r, elements=[]) for r in csv.DictReader(fh)}
+    with open(folder / "alloy_composition.csv", encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            alloys[r["alloy"]]["elements"].append(r)
+    return alloys
+
+
+def load_alloy_table(
+    particle: str, alloy: str, table_dir: str | Path | None = None
+) -> StoppingTable:
+    """Load the shipped SRIM table for an ISOTOPIA projectile in an alloy.
+
+    The header's composition must agree with ``alloy_composition.csv`` to SRIM's printed
+    precision (0.01 atom percent), so a table cannot be paired with the wrong definition.
+
+    Parameters
+    ----------
+    particle : str
+        ISOTOPIA projectile symbol: 'p', 'd', 't', 'h' (helium-3) or 'a'.
+    alloy : str
+        Alloy name from ``alloys.csv``, e.g. 'SS316'.
+    table_dir : str or pathlib.Path, optional
+        Folder holding the tables and the alloy files; default: the shipped tables.
+
+    Returns
+    -------
+    StoppingTable
+        Stopping per average atom; convert with ``stopping_power(E, rho, mean_mass)`` using
+        the alloy's density and mean atomic mass from ``alloy_inputs``.
+    """
+    if particle not in PARTICLES:
+        raise ValueError(
+            f"no SRIM tables for projectile '{particle}' (available: {', '.join(PARTICLES)})"
+        )
+    alloys = alloy_inputs(table_dir)
+    if alloy not in alloys:
+        raise ValueError(f"no alloy '{alloy}' (available: {', '.join(alloys)})")
+    path = Path(table_dir or TABLE_DIR) / particle / f"{particle}_in_{alloy}.txt"
+    if not path.exists():
+        raise FileNotFoundError(f"no SRIM table for {particle} in {alloy}: {path} is missing")
+    table = read_table(path, particle)
+    expected = {int(e["Z"]): 100 * float(e["atom_fraction"]) for e in alloys[alloy]["elements"]}
+    found = {z: pct for _, z, pct in table.composition}
+    if set(found) != set(expected) or any(
+        abs(found[z] - expected[z]) > 0.0051 for z in expected
+    ):
+        raise ValueError(
+            f"{path.name}: target composition in the header does not match {alloy} in "
+            "alloy_composition.csv"
+        )
+    return table

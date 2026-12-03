@@ -1,8 +1,8 @@
-"""Run state: the Python counterpart of the Fortran module A0_isotopia_mod.
+"""Run state: the Python counterpart of ISOTOPIA 2.23's global variables.
 
 ISOTOPIA keeps everything in global arrays dimensioned (Z, A, isomer, time).
 Here those become dictionaries keyed by (Z, A, is) that create zero-filled
-entries on first access, so values that the Fortran never resets survive from
+entries on first access, so values that ISOTOPIA 2.23 never resets survive from
 one isotope run to the next exactly as they do there (this matters for
 natural-element targets).
 """
@@ -14,16 +14,27 @@ from typing import TextIO
 
 import numpy as np
 
-from .constants import NUMISO, NUMTIME
+from .constants import NUMISO, NUMTIME, nuc
 from .fortran import S
 
 
 class IsotopiaError(RuntimeError):
-    """A fatal input or data error; the Fortran prints a message and stops."""
+    """A fatal input or data error; ISOTOPIA 2.23 prints a message and stops."""
+
+
+class MissingCrossSectionError(IsotopiaError):
+    """The target has no cross-section library: the run stops, as in ISOTOPIA 2.23.
+
+    Raised only for the target (and each isotope of a natural target), since nothing can
+    be calculated without it. Every other missing cross section is a warning and the run
+    goes on: residual products and xsfile files (data.missing_xs), layers
+    (run.layer_production), and nuclides hit only by double hitting
+    (daughters.classify_no_data).
+    """
 
 
 class TimeArrays(dict):
-    """Per-nuclide time series, zero until first written (Fortran sgl arrays)."""
+    """Per-nuclide time series, zero until first written (single precision, as in ISOTOPIA 2.23)."""
 
     def __missing__(self, key):
         value = np.zeros(NUMTIME + 1, dtype=np.float32)
@@ -49,21 +60,28 @@ class Defaulted(dict):
 
 @dataclass
 class Layer:
-    """One layer of the stack other than the target, e.g. a capsule wall (not in the Fortran).
+    """One layer of the stack other than the target, e.g. a capsule wall (not in ISOTOPIA 2.23).
 
     Given with the keyword 'layer'; the energies are filled in by rates.setup_stopping.
     The target itself is not a Layer: State.target_layer holds its number in the stack.
     """
 
     number: int               # position along the beam: the beam crosses layer 1 first
-    Z: int                    # atomic number of the layer's element
+    Z: int                    # atomic number of the layer's element; 0 for an alloy
     thickness: float          # cm
-    rho: float = -1.0         # density, g/cm3; -1 = take constants.RHOTABLE (25 degC)
-    mass: float = 0.0         # atomic mass used for atoms per cm3, g/mol (CIAAW atomic weight)
+    rho: float = -1.0         # density, g/cm3; -1 = constants.RHOTABLE (25 degC), or alloys.csv
+    mass: float = 0.0         # atomic mass used for atoms per cm3, g/mol (CIAAW atomic weight;
+                              # for an alloy the mean mass per atom from alloys.csv)
+    alloy: str = ""           # alloy name from srim_tables/alloys.csv (e.g. 'SS316'); '' = element
     E_in: float = 0.0         # mean energy entering the layer, MeV
     E_out: float = 0.0        # mean energy leaving the layer, MeV; 0 = the beam stops in it
     reach: float = 0.0        # depth at which the beam stops in the layer, cm (0 if it crosses)
     reached: bool = True      # False if the beam stopped before this layer
+
+    @property
+    def material(self) -> str:
+        """Name of the layer's material: the alloy name or the element symbol."""
+        return self.alloy or nuc(self.Z).strip()
 
 
 @dataclass
@@ -74,7 +92,7 @@ class State:
     # Input lines
     inline: list[str] = field(default_factory=list)
 
-    # Paths and run info (machine.f90)
+    # Paths and run info
     path: str = ""
     crosspath: str = ""
     libname: str = "iaea.2026"
@@ -93,7 +111,7 @@ class State:
     # Main input
     flagnatural: bool = False
     flagdecay: bool = True
-    # Not in the Fortran: hit products too (keyword 'hits'). The input deck turns it on by
+    # Not in ISOTOPIA 2.23: hit products too (keyword 'hits'). The input deck turns it on by
     # default for every run (off with fortran_defaults); a State built by hand stays single-hit.
     flaghits: bool = False
     hits_report: dict | None = None       # double hitting: missing cross sections, warnings
@@ -128,15 +146,19 @@ class State:
     targetmass_input: np.float32 = S(-1)
     fluxtotal: np.float32 = S(1e14)
 
-    # Stopping power and thickness input (not in the Fortran; see rates.setup_stopping)
-    fortran_defaults: bool = False        # use the Fortran's density table and Bethe-Bloch
+    # Stopping power and thickness input (not in ISOTOPIA 2.23; see rates.setup_stopping)
+    fortran_defaults: bool = False        # use ISOTOPIA 2.23's density table and Bethe-Bloch
+    # Not in ISOTOPIA 2.23: set by run.layer_production for the elements of an alloy layer. The
+    # target element sits in this alloy: (name, density [g/cm3], mean mass per atom [u]); the
+    # beam's stopping power is the alloy's, from its SRIM table (rates._setup_target)
+    medium: tuple = ()
     stopping: str = ""                    # keyword 'stopping': "srim", "bethe" or "" (default)
     stopping_model: str = "bethe"         # model actually used: "srim" or "bethe"
     thickness_given: bool = False         # 'thickness' was given in the input
     Amolar: np.float32 = S(0)             # molar mass for atoms per cm3 [g/mol]; 0 = use Atarget
     range_table: object = None            # energyloss.RangeTable of the target, or None
 
-    # Layers in front of and behind the target (not in the Fortran; keyword 'layer')
+    # Layers in front of and behind the target (not in ISOTOPIA 2.23; keyword 'layer')
     layers: list[Layer] = field(default_factory=list)   # capsule layers, in input order
     target_layer: int = 0                 # number of the layer that is the target (0: no layers)
     Ebeam_incident: np.float32 = S(-1)    # beam energy before the front layers [MeV]
@@ -173,7 +195,7 @@ class State:
     rtyp: Defaulted = field(default_factory=lambda: Defaulted(0))
     Td: Defaulted = field(default_factory=lambda: Defaulted(lambda: [0] * 6))
 
-    # Cross sections (crosssections.f90), 1-based arrays with zero padding
+    # Cross sections (data.crosssections), 1-based arrays with zero padding
     Ein: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=np.float32))
     xsrp: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=np.float32))
     Enon: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=np.float32))
@@ -186,6 +208,11 @@ class State:
     rpexist: Defaulted = field(default_factory=lambda: Defaulted(False))
     Nisomer: Defaulted = field(default_factory=lambda: Defaulted(-1))   # keyed (Z, A)
     residual_listing: dict = field(default_factory=dict)
+    # Not in ISOTOPIA 2.23: the user library user.libs/ (crosspath y; '' = not used), read
+    # before the default library, and the tables taken from it (xslibrary.py)
+    userpath: str = ""
+    user_tables: dict = field(default_factory=dict)
+    missing_xs: list = field(default_factory=list)   # warnings from data.missing_xs
 
     # Reaction rates
     Leff: np.float32 = S(0)
@@ -230,9 +257,8 @@ class State:
     def molar_mass(self) -> np.float32:
         """Molar mass used to count atoms per cm3 and target atoms [g/mol].
 
-        The Fortran uses the mass number of the isotope being run (reactionrates.f90
-        line 202, equations.f90 line 86). rates.setup_stopping keeps that for the
-        Fortran's own configuration and sets the abundance-weighted mass number for a
+        ISOTOPIA 2.23 uses the mass number of the isotope being run (manual Eq. 4.9).
+        rates.setup_stopping keeps that for ISOTOPIA's own configuration and sets the abundance-weighted mass number for a
         natural target otherwise, so that all its isotopes share one material.
         """
         return self.Amolar if self.Amolar > 0 else S(self.Atarget)

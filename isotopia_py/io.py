@@ -1,7 +1,7 @@
-"""Readers for ISOTOPIA text input and YANDF-style .act output files.
+"""Readers for ISOTOPIA text input and YANDF-style .act output files, for post-processing.
 
-This is a first Python port of the file-handling layer, not a complete
-replacement for ISOTOPIA's Fortran calculation.
+The calculation itself does not use this module: run.py reads the input with inputdeck.py
+and writes the .act files with output.py.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def _parse_scalar(text: str) -> Any:
     """Parse a simple numeric value, otherwise preserve it as text."""
     value = text.strip()
     try:
-        # Fortran input files commonly use values such as 16. and 1.0E-3.
+        # ISOTOPIA input files commonly use values such as 16. and 1.0E-3.
         return float(value.replace("D", "E").replace("d", "e"))
     except ValueError:
         return value
@@ -72,7 +72,7 @@ class ActFile:
             ) from exc
 
 
-# The names below follow the seven columns written by prodout.f90.
+# The names below follow the seven columns that output.py writes to each .act file.
 _ACT_COLUMNS = (
     "time_s",
     "activity_bq",

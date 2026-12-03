@@ -4,41 +4,66 @@ A line-for-line Python port of [ISOTOPIA 2.23](https://github.com/arjankoning1/i
 A.J. Koning's code for predicting radio-isotope production yields. It reads the
 same input files and the same data library (`isotopia.libs`) and writes the
 same output files, so the two codes can be compared directly. On the 18 sample
-cases shipped with ISOTOPIA the output is identical to the Fortran, digit for
-digit, apart from one file where the Fortran itself differs between platforms
+cases shipped with ISOTOPIA the output is identical to ISOTOPIA 2.23's, digit for
+digit, apart from one file where ISOTOPIA 2.23 itself differs between platforms
 (see *Precision* below).
 
-The point of the port is to make the physics easy to change. Each Fortran
-source file maps onto one Python function or module, and the data flows through
-one `State` object instead of global arrays.
+The point of the port is to make the physics easy to change. Each part of the
+calculation is one Python function or module, cited to the equations and sections
+of the ISOTOPIA 2.23 manual, and the data flows through one `State` object instead
+of global arrays.
 
 ## Layout
 
-| Module | Fortran source | What it does |
+| Module | ISOTOPIA 2.23 manual | What it does |
 |---|---|---|
-| `isotopia_py/run.py` | `isotopia.f90`, `isotopiainitial.f90`, `reacinitial.f90`, `production.f90`, `natural.f90` | main program and the loop over isotopes of a natural element |
-| `isotopia_py/inputdeck.py` | `machine.f90`, `readinput.f90`, `convert.f90`, `getkeywords.f90`, `input.f90`, `checkkeyword.f90`, `checkvalue.f90`, `checkfiles.f90`, `conversion.f90`, `inputout.f90` | keywords, defaults, checks, unit factors, input echo |
-| `isotopia_py/data.py` | `abundance.f90`, `decaydata.f90`, `crosssections.f90` | abundances, half-lives and decay modes (ENDF files), cross-section tables |
-| `isotopia_py/rates.py` | `stoppingpower.f90`, `reactionrates.f90` | beam spectrum, Bethe-Bloch stopping power, self-shielding, spectrum-averaged reaction rates |
-| `isotopia_py/kinetics.py` | `equations.f90`, `activities.f90` | target depletion, production, decay and parent feeding on the time grid; activities and yields |
-| `isotopia_py/output.py` | `prodout.f90`, `natural.f90` (output part) | summary table, `.act` files, `elements.out` |
-| `isotopia_py/yandf.py` | `write_block.f90` | YANDF `#` header blocks |
-| `isotopia_py/constants.py` | `constants.f90`, `reacinitial.f90`, `A0_isotopia_mod.f90` | particles, element symbols, default densities (`rhotable`), time units, array sizes |
-| `isotopia_py/state.py` | `A0_isotopia_mod.f90` | the `State` dataclass holding every run variable |
+| `isotopia_py/run.py` | Ch. 4; Sec. 6.1 (`mass 0`) | main program and the loop over isotopes of a natural element |
+| `isotopia_py/inputdeck.py` | Ch. 3; Sec. 6.1, Table 6.1 | keywords, defaults, checks, unit factors, input echo |
+| `isotopia_py/data.py` | Ch. 5; Eq. 4.9 | abundances, half-lives and decay modes (ENDF files), cross-section tables |
+| `isotopia_py/rates.py` | Sec. 4.2, Eqs. 4.11-4.32 | beam spectrum, Bethe-Bloch stopping power, self-shielding, spectrum-averaged reaction rates |
+| `isotopia_py/kinetics.py` | Eq. 4.2, App. A; Sec. 4.3 | target depletion, production, decay and parent feeding on the time grid; activities and yields |
+| `isotopia_py/output.py` | Sec. 7.1 | summary table, `.act` files, `elements.out` |
+| `isotopia_py/yandf.py` | Sec. 5.3, 7.1 | YANDF `#` header blocks |
+| `isotopia_py/constants.py` | Sec. 6.1 (`rho`) | particles, element symbols, default densities (`rhotable`), time units, array sizes |
+| `isotopia_py/state.py` | – | the `State` dataclass holding every run variable |
 | `isotopia_py/fortran.py` | – | gfortran number formatting, list-directed reads, `locate`/`pol1`, float32 helpers |
-| `isotopia_py/compare.py` | `samples/verify` | numeric comparison of two output directories |
+| `isotopia_py/compare.py` | Sec. 2.3 | numeric comparison of two output directories |
 | `isotopia_py/io.py` | – | readers for `.inp` and `.act` files, for post-processing |
 | `isotopia_py/decaylib.py` | – (new) | every decay mode, branching ratio and daughter isomeric state from the same decay files |
 | `isotopia_py/matrix.py` | – (new) | general Bateman solver N(t) = exp(Mt) N(0): decay network plus reaction terms |
 | `isotopia_py/irradiation.py` | – (new) | irradiation + cooling of a target with the matrix solver, rates taken from a port run |
-| `isotopia_py/daughters.py` | `reactionrates.f90` (weights) | reactions on products (multiple hits) inside an A/Z window, rates from the target's energy grid and weights |
-| `isotopia_py/isotopia_compat.py` | `equations.f90` | ISOTOPIA-compatible mode: the port's equations, defects included, as one matrix exponential (for validation) |
-| `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U, converted to MeV/cm; the default stopping power (see items 7 and 9 below) |
+| `isotopia_py/daughters.py` | Eqs. 4.11, 4.20 (weights) | reactions on products (multiple hits) inside an A/Z window, rates from the target's energy grid and weights |
+| `isotopia_py/isotopia_compat.py` | Eq. 4.2 | ISOTOPIA-compatible mode: the port's equations, defects included, as one matrix exponential (for validation) |
+| `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U and in the alloys of `alloys.csv` (item 13), converted to MeV/cm; the default stopping power (see items 7, 9 and 13 below) |
 | `isotopia_py/energyloss.py` | – (new) | energy loss through a layer: thickness from (E_in, E_out) and exit energy from (E_in, thickness); used for the `thickness` input (see items 8 and 9 below) |
+| `isotopia_py/xslibrary.py` | – (new) | user cross sections (`crosspath y`): each table read from `user.libs/` when it has it, else from the default library (see item 14 below) |
 
 ## Setup
 
-Python 3.10+ with NumPy (and SciPy for `matrix.py`). The port needs ISOTOPIA's `files/` folder
+### Python and packages
+
+Python 3.10 or newer (tested with 3.13 and 3.14), with these packages. Install all of them:
+the tests use every one, and a missing package is an error, not a skipped test.
+
+| Package | Used by |
+|---|---|
+| `numpy` | everything: single-precision arithmetic, tables, solvers |
+| `scipy` | the matrix solver (`matrix.py`, matrix exponential) and the optimal-route script (step beam: matrix exponential and optimiser) |
+| `matplotlib` | figures (`isotopia_py/plots.py`, `scripts/plot_route.py`) |
+| `pillow` | the animated decay tree (`decay_tree.gif`); comes with matplotlib |
+| `openpyxl` | `--rarity` in the optimal-route script, which reads the team's price workbook (`.xlsx`) |
+| `pytest` | the tests |
+
+```bash
+python -m pip install numpy scipy matplotlib pillow openpyxl pytest
+```
+
+On Windows use `py -m pip install ...`, so the packages go to the same Python that runs
+`py -m pytest`.
+
+### Data
+
+The port needs ISOTOPIA's `files/` folder
 (abundances, decay data, neutron and photon spectra) and the cross-section library. It stands
 alone: `files/` and `samples/` are part of this repository, and only the library has to be
 downloaded into it:
@@ -47,14 +72,15 @@ downloaded into it:
 isotopia_python/        # this repository
 ├── isotopia_py/        # the code, with the SRIM tables in isotopia_py/srim_tables/
 ├── files/              # ISOTOPIA data: abundance/, decay/, neutron_spectra/, photon_spectra/
-├── samples/            # the 21 ISOTOPIA sample cases with Fortran reference outputs (org/)
-└── isotopia.libs/      # github.com/arjankoning1/isotopia.libs (about 5 GB, 800 000 files)
+├── samples/            # the 21 ISOTOPIA sample cases with ISOTOPIA 2.23 reference outputs (org/)
+├── isotopia.libs/      # github.com/arjankoning1/isotopia.libs (about 5 GB, 800 000 files)
+└── user.libs/          # your own cross sections, any subset (crosspath y; see its README)
 ```
 
-`files/` and `samples/` are copied unchanged from the team's Fortran repository,
+`files/` and `samples/` are copied unchanged from the team's ISOTOPIA 2.23 repository,
 [MIDAS-22-033/isotopia_midas](https://github.com/MIDAS-22-033/isotopia_midas) (commit
 `640f478`), which carries the original ISOTOPIA data and samples by A. J. Koning under the
-MIT licence. The sample references (`samples/*/org`) are its fixed Fortran outputs; never
+MIT licence. The sample references (`samples/*/org`) are its fixed ISOTOPIA 2.23 outputs; never
 edit them.
 
 Get the library once, from inside this repository (it is in `.gitignore` and is never
@@ -64,19 +90,21 @@ committed):
 git clone --depth 1 https://github.com/arjankoning1/isotopia.libs
 ```
 
-The code looks for the data in this order (`inputdeck.data_directories`):
+The code looks for the data only inside this repository (`inputdeck.data_directories`,
+also used by `decaylib`, and `inputdeck.user_directory`): `files/`, `samples/`,
+`isotopia.libs/` and `user.libs/` in the tree above. It
+never reads anything outside it: no environment variables for data folders and no folders
+next to the repository (ISOTOPIA 2.23's `ISOTOPIA_DIR`, `ISOTOPIA_LIBS` and sibling `isotopia/`
+are not used).
 
-1. the environment variables `ISOTOPIA_DIR` (the folder that holds `files/`) and
-   `ISOTOPIA_LIBS` (the library), exactly as for the Fortran;
-2. `files/` and `isotopia.libs/` inside this repository;
-3. the Fortran's layout: a folder `isotopia` next to this repository, and `isotopia.libs`
-   next to that.
+Your own cross sections go in `user.libs/`, laid out like `isotopia.libs/`; a run uses them
+only with the input line `crosspath y` (item 14 below). The default library is never changed.
 
 `ISOTOPIA_USER="Your Name"` is optional and is written in output headers.
 
 ## Running
 
-Same conventions as the Fortran: input on standard input (or as an argument),
+Same conventions as ISOTOPIA 2.23: input on standard input (or as an argument),
 summary on standard output, result files in the current directory (or `-o`):
 
 ```bash
@@ -94,16 +122,56 @@ st.Tgrid                        # the time grid [s]
 st.reaction_rate[(43, 99, 1)]   # reaction constant [s^-1]
 ```
 
-**Double hitting is on by default** (not in the Fortran): after the port computes the
+**Double hitting is on by default** (not in ISOTOPIA 2.23): after the port computes the
 reaction rates, the inventories come from the matrix solver with every reaction
 product inside ISOTOPIA's own window (`Zdepth`, `Adepth`) hit by the beam too, and
 decay through the full decay network. The output files are the same; `isotopia.out`
 ends each target with a double-hitting summary, and `missing_cross_sections.txt`
 lists the nuclides whose cross sections are missing (see *Matrix solver*). The input
 line `hits n` turns it off and gives the port's single-hit results;
-`fortran_defaults=True` (used for the comparisons with the Fortran) turns it off too.
+`fortran_defaults=True` (used for the comparisons with ISOTOPIA 2.23) turns it off too.
 The first run of a target reads several thousand library tables (tens of seconds or
 more); later runs in the same process reuse them.
+
+**Missing cross sections are warnings**, except for the target itself. A target (or an
+isotope of a natural target) with no cross-section library stops the run
+(`state.MissingCrossSectionError`), as in ISOTOPIA 2.23, since nothing can be calculated
+without it. Everything else is reported and the run goes on:
+
+- residual cross-section files that should be in the library but are not (an incomplete
+  isomer set, or a missing `residual/` directory), and a file given with `xsfile` that
+  does not exist (which ISOTOPIA 2.23 skipped silently): an `ISOTOPIA-warning` in
+  `isotopia.out` (and on stderr when the output is redirected), also kept in
+  `State.missing_xs`. Those products are left out of the results;
+- a layer with no cross sections: a warning in the main output in place of that layer's
+  production;
+- nuclides reached only by double hitting: reported in `missing_cross_sections.txt` (see
+  *Matrix solver*).
+
+Residual products the library simply does not list are not made, as in ISOTOPIA 2.23.
+
+### Figures
+
+`scripts/plot_route.py` runs an input file and draws its figures (`isotopia_py/plots.py`):
+
+```bash
+python scripts/plot_route.py inputs/cu64_optimal.inp Cu64 --out runs/plots/cu64_optimal
+```
+
+| File | Shows |
+|---|---|
+| `mass_vs_irradiation_time.png` | grams of the desired isotope during one long irradiation and its net production rate; the peak, after which more beam time is a net loss (target burnup), and the time to 99 % of the peak |
+| `activity.png` | activity of the desired isotope, the largest contributors and the total, over the run's irradiation and cooling |
+| `layers.png` | the stack along the beam: layers and target, thicknesses, mean beam energy in and out, where the beam stops |
+| `decay_tree.png` | beam reactions and decays from the target to the desired isotope, and its own decay chain, as a branching tree (minor side paths pruned by how much they feed each step). Half-lives under 10 000 years are shown (`t1/2 = ...`); the desired isotope's decay chain ends at nuclides living longer than one day, which are treated as stable. Decay modes use their symbols (α, β⁻, EC/β⁺, IT); nuclides whose radiological hazard per decay (`hazard.nuclide`, team index) is High (≥ 6.5/10), Very high (≥ 8) or Severe (≥ 9) get an orange, red or dark-red outline and a ☢ line |
+| `decay_tree_scaled.png` | the same tree, each box and its text sized by the number of atoms of its nuclide at the end of irradiation (log scale over 6 decades below the most abundant product; the target is not scaled; all boxes have the same rounded shape) and stating it. A nuclide's amount includes every source, also routes not drawn on the tree |
+| `decay_tree.gif` | the scaled tree as an animation, five frames: 5 %, 50 % and 100 % of the irradiation, middle and end of cooling; below it, the desired isotope's mass over the run with a red line at the frame's time |
+| `figures_summary.txt` | the numbers behind the figures |
+
+For a product made directly, the peak is at t = ln(λ/R_T)/(λ − R_T), with λ its
+decay constant and R_T the target's burnup rate. With accelerator beams R_T is tiny, so
+the peak is many half-lives out and very flat: the 99 % time is the practical optimum.
+Figures need a single-isotope target.
 
 Nuclides are keyed `(Z, A, isomer)` with isomer `-1` = total, `0` = ground state,
 `1` = first isomer, `2` = second.
@@ -182,20 +250,23 @@ weights against every port rate, perturbation theory on p + Mo-100). The
 Mo-100 hit tests need the daughters' library folders (`p/Mo099`, `p/Tc099`,
 ...). Run them with `python -m pytest`.
 
-## Checking against the Fortran
+## Checking against the reference outputs
+
+ISOTOPIA 2.23's results for each sample are stored in `samples/<case>/org/`, so the port is
+checked against them without running ISOTOPIA 2.23 itself.
 
 ```bash
-python scripts/run_samples.py                 # all samples vs samples/*/org
-python scripts/run_samples.py p-Mo100-Tc099m  # one sample
-python scripts/run_samples.py --ref runs/fortran   # vs your own Fortran runs
-pytest                                        # same, plus unit tests
+python scripts/run_samples.py                    # all samples vs samples/*/org
+python scripts/run_samples.py p-Mo100-Tc099m     # one sample
+python scripts/run_samples.py --ref runs/earlier # vs another folder of results, one per case
+pytest                                           # same, plus unit tests
 ```
 
 `scripts/run_samples.py` writes the Python results to `runs/python/<case>/` and
 reports, per file, whether it is identical to the reference or within tolerance.
 
-The port's defaults differ from the Fortran's in two places: the density table (item 3
-below) and the stopping power (item 9). The sample checks therefore run with the Fortran's
+The port's defaults differ from ISOTOPIA 2.23's in two places: the density table (item 3
+below) and the stopping power (item 9). The sample checks therefore run with ISOTOPIA 2.23's
 settings, `run(..., fortran_defaults=True)`. From the command line that is
 `python -m isotopia_py isotopia.inp --fortran-defaults`.
 
@@ -207,26 +278,25 @@ same places (`numpy.float32` for `sgl` quantities), which is what makes the
 output identical rather than merely close. Three consequences for anyone editing
 the code:
 
-* Keep `S(...)` (float32) on quantities that are `sgl` in the Fortran if you
+* Keep `S(...)` (float32) on quantities that are `sgl` in ISOTOPIA 2.23 if you
   want to stay digit-identical. If you don't care about that, you can drop them.
 * NumPy 1.x returns float64 for `float32 ** 2`; write `x * x` instead.
 * Two correct builds still differ in the last digit where a result is the small
   difference of large numbers. `Ru099.act` in the Mo-100 sample is such a case:
   a stable nuclide fed only by Tc-99 decay (half-life 2e5 years) — the macOS
-  and Linux Fortran builds disagree there too. `compare.py` allows for this
+  and Linux builds of ISOTOPIA 2.23 disagree there too. `compare.py` allows for this
   kind of noise (see its docstring).
 
-## Differences from the Fortran
+## Differences from ISOTOPIA 2.23
 
-The first commit of the port (`d7794d2`) reproduces the Fortran exactly,
+The first commit of the port (`d7794d2`) reproduces ISOTOPIA 2.23 exactly,
 including two bugs. Each is fixed in its own later commit so the effect can be
 seen in the history:
 
-1. **`xsfile` isomer index** (`input.f90`): the file name was stored under the
+1. **`xsfile` isomer index** (`inputdeck.read_keywords`): the file name was stored under the
    isomer index read from the *previous* `xsfile` line, because the index is
    read after it is used. No sample uses `xsfile`, so outputs are unchanged.
-2. **Stale inventories for natural targets** (`equations.f90`,
-   `activities.f90`): the per-nuclide arrays are only zeroed for nuclides the
+2. **Stale inventories for natural targets** (`kinetics.py`): the per-nuclide arrays are only zeroed for nuclides the
    current isotope run produces. A nuclide made by one isotope but not the
    next kept its old inventory, which the next run (a) added to the natural
    totals again, weighted by *its* abundance, and (b) used as a decaying parent
@@ -235,15 +305,15 @@ seen in the history:
    by orders of magnitude (Cu-66). The port clears the inventories at the start
    of every isotope run; `tests/test_samples.py::test_natural_abundance_weighting`
    checks that the merged result is the abundance-weighted sum of the
-   per-isotope results. Single-isotope targets are unaffected. The Fortran in
-   `isotopia_midas` has the same fix (`equations.f90` clears `Niso` and
-   `Nisorel` at the start of each run), and the references for the two
+   per-isotope results. Single-isotope targets are unaffected. The team's copy
+   of ISOTOPIA 2.23, `isotopia_midas`, has the same fix (it clears `Niso` and `Nisorel` at
+   the start of each run), and the references for the two
    natural-target samples, `p-Ga000-Ge068` and `p-Rb000-Sr082`, were
    regenerated with it, so the port matches them like every other sample.
 
-Later changes that are not in the Fortran:
+Later changes that are not in ISOTOPIA 2.23:
 
-3. **Default densities** (`reacinitial.f90`, `rhotable`): the Fortran table
+3. **Default densities** (`constants.RHOTABLE`): ISOTOPIA 2.23's table
    gives no source or temperature, and mixes conventions (gases at 0 °C;
    graphite at its ideal-crystal density, 2.267 g/cm^3; neon at `9.0e-3`,
    ten times the density of neon gas). `constants.RHOTABLE` now holds the
@@ -262,12 +332,12 @@ Later changes that are not in the Fortran:
    density from this table, so `tests/test_samples.py` runs the samples with
    `fortran_defaults=True`, which uses the original table
    (`constants.RHOTABLE_FORTRAN`), to keep checking the port against the
-   Fortran reference outputs.
+   ISOTOPIA 2.23 reference outputs.
 4. **No unverified densities**: Fm to Og (Z = 100–118) have no measured
    density, so they have no default; the input must give `rho`,
-   otherwise the run stops with an error. (The Fortran used a placeholder of
+   otherwise the run stops with an error. (ISOTOPIA 2.23 used a placeholder of
    13.5.) No sample target is affected.
-5. **Elements up to Z = 118**: the Fortran tables run to Z = 124, with the
+5. **Elements up to Z = 118**: ISOTOPIA 2.23's tables run to Z = 124, with the
    labels `B9`, `C0`–`C4` for the unmade elements 119–124. These are removed
    (`NUMZ = 118`), and `element` with Z > 118 is an input error.
 6. **Allotrope message**: when the target density is taken from the table
@@ -282,13 +352,13 @@ Later changes that are not in the Fortran:
      from 1 keV to 250 MeV.
    - `isotopia_py.srim` reads them and converts to MeV/cm for a given density and atomic mass:
      `load_table("p", 42).stopping_power(E, rho, mass)`.
-   - They are meant to replace the Bethe-Bloch formula (`stoppingpower.f90`), which fails at
+   - They are meant to replace the Bethe-Bloch formula (manual Eq. 4.29), which fails at
      low energy. Item 9 says when they are used.
    - The tables are SRIM output, under SRIM's non-commercial terms and not covered by the MIT
      licence; see `isotopia_py/srim_tables/NOTICE`. `isotopia_py/srim_tables/README.md` gives
      how they were made and checked; `scripts/srim/` rebuilds them.
 8. **Energy loss through a layer** (new):
-   - The Fortran takes `Ebeam` and `Eback` and returns the thickness, L = ∫ dE/S (manual
+   - ISOTOPIA 2.23 takes `Ebeam` and `Eback` and returns the thickness, L = ∫ dE/S (manual
      Eq. 4.23). `isotopia_py.energyloss.RangeTable` solves the same relation both ways:
      `thickness(E_in, E_out)` and `exit_energy(E_in, thickness)`. They are exact inverses.
    - Usage: `RangeTable.from_srim(srim.load_table("p", 42), rho, mass).exit_energy(16.0, 0.02)`.
@@ -315,16 +385,16 @@ Later changes that are not in the Fortran:
      the lowest table energy (1 keV), a warning gives the depth reached, and only that depth
      counts as the effective target. With Bethe-Bloch the run stops with an error, because
      the formula is not valid at low energy.
-   - **Atoms per cm3** are N_A ρ / M. M is the mass number of the target isotope, as in the
-     Fortran. For a natural target (`mass 0`) it is the abundance-weighted mass number, so
-     all isotopes of the element share one material, one `Eback` and one thickness. The
-     Fortran's own configuration keeps each isotope's mass number, to reproduce its outputs.
+   - **Atoms per cm3** are N_A ρ / M. M is the mass number of the target isotope, as in
+     ISOTOPIA 2.23. For a natural target (`mass 0`) it is the abundance-weighted mass number, so
+     all isotopes of the element share one material, one `Eback` and one thickness. ISOTOPIA
+     2.23's own configuration keeps each isotope's mass number, to reproduce its outputs.
      For an enriched target, give its real density with `rho`.
    - **Changed modules**: `inputdeck.py` (keywords, checks, input echo), `rates.py`
      (`setup_stopping`, beam spectrum), `run.py`, `state.py`, `kinetics.py` (atoms per cm3),
      `output.py` (two summary lines), `__main__.py`, `constants.py`.
 10. **Numbered layers around the target** (`layer`; charged particles; new):
-   - **Input**: `layer <n> <element> <thickness in cm> [density in g/cm^3]` for each capsule
+   - **Input**: `layer <n> <element or alloy> <thickness in cm> [density in g/cm^3]` for each capsule
      layer, and `layer <n> target` to say which layer is the target. The beam crosses layer
      1 first, then 2, 3, ...; the numbers must run 1, 2, 3, ... with each used once, and the
      lines can be in any order. The target's material still comes from `element`, `mass` and
@@ -343,7 +413,7 @@ Later changes that are not in the Fortran:
      calculated and used for the run; the summary prints both, and a table of the stack
      with the energy entering and leaving each layer and the heat left in it.
    - **Heat** in a layer is the beam power it absorbs, as for the target
-     (`reactionrates.f90` line 171): heat [kW] = 1000 × Ibeam [A] × (E-in − E-out) [MeV] /
+     (`Produced heat in target`, manual Sec. 7.1): heat [kW] = 1000 × Ibeam [A] × (E-in − E-out) [MeV] /
      projectile charge number. Ibeam / (z e) is the number of particles per second and each
      leaves E-in − E-out in the layer. Energy carried away by reaction products is neglected.
    - **Check**: a target behind a layer gives the same results as the bare target hit at the
@@ -351,7 +421,8 @@ Later changes that are not in the Fortran:
      (`tests/test_layers.py`, and `tests/test_samples.py` with the library).
    - **Layers are pure elements at the density of `constants.RHOTABLE`** (25 °C) unless a
      density is given, and always use the SRIM tables (`p`, `d`, `t`, `h` and `a` in the 92 elements from H to U).
-     Compounds and alloys are not available yet.
+     The PNNL alloys of item 13 can be layers too (item 15); other compounds are not
+     available yet.
    - **A beam that stops**: before the target it is an error, because nothing reaches the
      target. In the target or in a later layer it is a warning, and the layers behind are
      marked "not reached by the beam".
@@ -373,19 +444,21 @@ Later changes that are not in the Fortran:
      library gets a warning in the main output in place of results; the run continues.
    - **Limits**: only the primary beam is followed, at its mean energy. Activation by
      secondary neutrons or other particles from the target or a neighbouring layer is not
-     included, and it can matter for capsule choice. Layers are natural elements only.
+     included, and it can matter for capsule choice. Layers are natural elements (or alloys
+     of natural elements, item 15), from `files/abundance`: an `abundance` file given for the
+     target applies to the target alone.
    - **Check**: the folder of a layer holds the same results as running that layer alone
      (`tests/test_samples.py`).
    - **Changed modules**: `run.py` (`layer_production`), `output.py`
      (`layer_production_out`).
 12. **Thin targets keep their products** (changed rule; `fortran_defaults` keeps the old one):
-   - The Fortran keeps a product only if a *tabulated* energy with a positive cross section
-     lies between Eback and Ebeam (`crosssections.f90` line 203). A thin target can lose
+   - ISOTOPIA 2.23 keeps a product only if a *tabulated* energy with a positive cross section
+     lies between Eback and Ebeam. A thin target can lose
      less energy than the spacing of the table, and then every product was dropped: a
      0.004 cm Mo-100 foil at 15.9 MeV gave 2 products, at 16.2 MeV 30.
    - Now a product is kept if the linearly interpolated cross section is positive somewhere
      in the window, the same interpolation the reaction-rate integral uses
-     (`reactionrates.f90` lines 246-252). Rates of products that were already kept do not
+     (manual Eq. 4.20). Rates of products that were already kept do not
      change.
    - **Check**: the production of the windows 16.2 → 15.9 and 15.9 → 15.2 MeV adds up to
      that of 16.2 → 15.2 MeV for every product, to 2 × 10⁻⁵ (`tests/test_samples.py`).
@@ -393,3 +466,99 @@ Later changes that are not in the Fortran:
      threshold lies between the last table energy inside the window and the next one
      outside it can now appear with a small rate.
    - **Changed module**: `data.py` (`crosssections`, `_positive_in_window`).
+13. **Alloys from PNNL-15870 Rev. 2: definitions and SRIM tables** (new):
+   - 29 alloys, `p`, `d`, `t`, `h` and `a` in each, 1 keV to 250 MeV, with the same SRIM
+     settings as the element tables: `srim.load_alloy_table("p", "SS316")`.
+
+     | Name | PNNL material | Name | PNNL material |
+     |---|---|---|---|
+     | `Al2024` `Al2090` `Al3003` `Al4043` `Al5086` `Al6061` `Al7075` | 8–14 (aluminum alloys) | `SS202` `SS302` `SS304` `SS304L` `SS316` `SS316L` | 329–334 |
+     | `Brass`, `Bronze` | 47, 51 (typical compositions) | `SS321` `SS347` `SS409` `SS440A` `SS440B` `SS440C` | 335–340 |
+     | `IN600` `IN625` `IN718` | 168–170 (Inconel) | `SS304B4` (boron stainless), `HT9` | 324, 325 |
+     | `TiGr5` (Ti-6Al-4V) | 365 | `Zry2`, `Zry4` (Zircaloy) | 405, 406 |
+
+   - **Tables**: all 29 alloys, for p, d, t, h and a (made with
+     `scripts/srim/make_alloy_tables.py`). SR Module accepted Inconel 625 (13 elements), HT9
+     (14) and Inconel 718 (15), though TRIM allows 12 per layer. `tests/test_srim.py` checks
+     each table's header against its composition and density, and its stopping against
+     Bragg's rule from the element tables: the largest difference is 0.11% (SS202), at the
+     level of SRIM's 4 printed digits.
+   - **Compositions** (`isotopia_py/srim_tables/alloy_composition.csv`): the weight fractions
+     of [PNNL-15870 Rev. 2](https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-15870Rev2.pdf),
+     each alloy's material number and PNNL's basis (standard or data sheet, which elements at
+     the middle of their ranges) in the `composition_source` column of `alloys.csv`. Only
+     alloys in PNNL's compendium are included (316H, which PNNL does not list, was removed).
+     Brass and Bronze are PNNL's "typical compositions" (averages, trace elements left out),
+     flagged in the output when used.
+   - Weight fractions are converted to the atom fractions SRIM needs with the CIAAW atomic
+     weights of the data sheet; PNNL's printed atom fractions are kept beside them
+     (`pnnl_atom_fraction`) and agree to their 6 decimals. The exceptions are Li (Al2090)
+     and B (SS304B4): PNNL uses the midpoints of their CIAAW intervals (6.9675, 10.8135), the
+     data sheet the abridged values (6.94, 10.81), which moves the Li fraction by 0.4% and the
+     B fraction by 0.03%.
+   - **Density**: PNNL's value, as printed (`alloys.csv`; 8.00 g/cm³ for 316 and 316L).
+   - **Check**: each alloy table equals the atom-weighted sum of its element tables (Bragg's
+     rule, which SRIM applies to alloys) to 0.07% (`tests/test_srim.py`). Within the ASTM
+     ranges, the composition changes the stopping per gram by under 0.4% for protons and
+     0.9% for alphas above 0.1 MeV.
+   - **Usable as layers**: `layer <n> Al6061 <thickness>` (item 15), once the alloy's tables exist.
+   - **Changed module**: `srim.py` (alloy tables: `alloy_inputs`, `load_alloy_table`;
+     `read_table` accepts several target elements). New: `scripts/srim/make_alloy_tables.py`.
+14. **User cross sections with `crosspath y`** (changed keyword; `xslibrary.py`):
+   - In ISOTOPIA 2.23, `crosspath <folder>` names the whole library folder (manual p. 35),
+     and a path shorter than the default is typed over the start of it. Here `crosspath`
+     is a switch (`y`/`n`, default `n`): with `y`, each table is read from `user.libs/` in
+     this repository when it is there and from `isotopia.libs/` otherwise, file by file,
+     and a target's products are those in either folder. Any other value is an input error,
+     so no folder outside the repository can be named.
+   - `user.libs/` holds any subset of tables, with the same folders and file names as
+     `isotopia.libs/` (see `user.libs/README.md`). Only that README is committed; the tables
+     stay local, like the library.
+   - This covers the port's reads (`data.py`, `checkfiles`) and double hitting
+     (`daughters.py`). Neither folder is ever written to. The layers of a stack follow the
+     same switch. The optimal-route script takes `--crosspath`: targets of both folders are
+     candidates and every run has `crosspath y`.
+   - **Reported**: the main output warns with the number of tables taken from `user.libs/`,
+     listed in `user_cross_sections.txt`, and flags a run that used none (usually a wrong
+     layout or file name); the optimal-route summaries state the data source and list the
+     tables under Warnings.
+   - **Caution**: tables from two sources need not agree, e.g. user residual-production
+     cross sections against the default non-elastic cross section that sets the target
+     burnup. Single products can also be replaced with `xsfile` (manual p. 59), which
+     takes precedence over both folders.
+   - **Changed modules**: `inputdeck.py` (keyword, `user_directory`, folder check, input
+     echo), `data.py`, `daughters.py`, `output.py` (`user_library_out`), `run.py`,
+     `state.py` (`userpath`, `user_tables`), `scripts/optimal_route_v4_step_beam.py`
+     (`--crosspath`). New: `xslibrary.py`, `user.libs/README.md`, `tests/test_xslibrary.py`.
+15. **Alloy layers** (new): `layer <n> SS316 <thickness in cm> [density]`, likewise any alloy
+    of `srim_tables/alloys.csv` that has its tables (any case; item 13).
+   - **Energy loss**: the alloy's own SRIM table (stopping per average atom), at its density
+     (PNNL's, from `alloys.csv`, unless one is given) and its mean mass per atom, so
+     S [MeV/cm] = stopping per atom × N_A ρ / M_mean. The stack table lists the alloy by name.
+   - **Production**: the layer is run once per element of the alloy, in the same energy window
+     as the layer, each at its weight fraction of the density (atoms of element i per cm³ =
+     N_A w_i ρ / M_i) and slowed down by the alloy's stopping power, not its own. The
+     production rate of each product is then N_A w_i ρ / M_i × (I / z e) × ∫ σ_i(E) / S_alloy(E) dE
+     (manual Eqs. 4.23-4.28 with the stopping power of the alloy). The production and decay
+     equations are linear in the target atoms, so the alloy's products are the sums over its
+     elements; a nuclide made from two elements adds up exactly.
+   - **Output**: each element's full output in `layer<n>_SS316/<element>/` (its input echo
+     notes the alloy: `medium SS316`; its `rho` is the element's share of the density, and
+     its heat is that of the whole layer), and in the main output the elements with their
+     weight fractions and one summed list of radioactive products. An element without data
+     is warned about and named as left out of the sum.
+   - **Assumptions**: compositions are PNNL's nominal ones (an assumption noted in the
+     `flag` column of `alloys.csv` is repeated in the output); each element's natural isotopic abundances (`files/abundance`); the alloy is
+     uniform. The element runs use the abundance-weighted mass number for atoms per cm³, as
+     natural targets do, against the CIAAW mean mass of the stack (a 0.1% difference).
+   - **Check** (`tests/test_alloy_layers.py`): energy loss against an independent table of
+     the alloy; each element run's path length equals the layer thickness; with a flat cross
+     section an element in the alloy and the same element alone (same atoms per cm³, same
+     energies) differ exactly by the ratio of their path lengths, as Eq. 4.25 requires; the
+     summed list equals the sum of the element runs.
+   - **Not yet**: an alloy as the target itself.
+   - **Changed modules**: `state.py` (`Layer.alloy`, `Layer.material`, `State.medium`),
+     `inputdeck.py` (keyword, density, check, echo), `rates.py` (`_layer_range_table`,
+     `_setup_in_alloy`), `run.py` (`layer_production`, `_layer_run`, `run(medium=...)`),
+     `output.py` (`layer_production_out`, `_summed_products`, stack table). New:
+     `tests/test_alloy_layers.py`.
