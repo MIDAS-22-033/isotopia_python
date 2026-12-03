@@ -1,18 +1,18 @@
-"""Nuclear data readers: abundance.f90, decaydata.f90 and crosssections.f90."""
+"""Nuclear data readers: abundances, decay data and cross sections (manual Ch. 5)."""
 from __future__ import annotations
 
 import os
 
 import numpy as np
 
-from . import yandf
+from . import xslibrary, yandf
 from .constants import DAYSEC, HOURSEC, MINUTESEC, NUMISO, PARA, PARSYM, YEARSEC, nuc
 from .fortran import S, endf_float, f, fixed_int, i, list_reals, slog, time_breakdown
 from .state import IsotopiaError, State
 
 
 # ----------------------------------------------------------------------------
-# abundance.f90
+# Natural abundances (keyword abundance, manual Sec. 6.1; Eq. 4.9)
 # ----------------------------------------------------------------------------
 
 def abundance(st: State) -> None:
@@ -43,7 +43,7 @@ def abundance(st: State) -> None:
             n += 1
             if n >= NUMISO:
                 raise IsotopiaError(f" ISOTOPIA-error: Too many isotopes in abundance file{abfile}"
-                                    " Increase numiso in A0_isotopia_mod.f90")
+                                    " Increase NUMISO in isotopia_py/constants.py")
             st.isotope[n] = ia
             st.abun[n] = S(0.01) * ab
     st.isonum = n
@@ -64,7 +64,7 @@ def abundance(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# decaydata.f90
+# Decay data (manual Sec. 5.1)
 # ----------------------------------------------------------------------------
 
 def _lines80(path: str):
@@ -146,7 +146,7 @@ def _read_decay_file(st: State, iz: int, decayfile: str, Ahigh: int, ln2) -> Non
 
 
 # ----------------------------------------------------------------------------
-# crosssections.f90
+# Cross sections (manual Sec. 5.2-5.3)
 # ----------------------------------------------------------------------------
 
 def _padded(values: list[float]) -> np.ndarray:
@@ -188,13 +188,14 @@ def _es(x) -> str:
 
 
 def _residual_exists(st: State, csfile: str) -> bool:
-    """os.path.exists, with one cached directory listing per residual directory."""
+    """os.path.exists, with one cached directory listing per residual directory.
+
+    Not in ISOTOPIA 2.23: the listing combines the default library and the user library
+    (user.libs/, crosspath y; xslibrary.names), so a product can come from either.
+    """
     d, name = os.path.split(csfile)
     if d not in st.residual_listing:
-        try:
-            st.residual_listing[d] = set(os.listdir(d))
-        except OSError:
-            st.residual_listing[d] = None
+        st.residual_listing[d] = xslibrary.names(st, d)
     listing = st.residual_listing[d]
     if listing is None:
         return os.path.exists(csfile)
@@ -204,11 +205,11 @@ def _residual_exists(st: State, csfile: str) -> bool:
 def _positive_in_window(E, xs, Eback, Ebeam) -> bool:
     """True if the interpolated cross section is positive somewhere between Eback and Ebeam.
 
-    The Fortran (crosssections.f90 line 203) keeps a product only if a *tabulated* energy
+    ISOTOPIA 2.23 keeps a product only if a *tabulated* energy
     with a positive cross section lies in [Eback, Ebeam]. A thin target can lose less energy
     than the spacing of the table (0.2 to 5 MeV), so its window can hold no tabulated energy
     at all and every such product was dropped, although the reaction-rate integral
-    (reactionrates.f90 lines 246-252) interpolates linearly between the tabulated energies
+    (rates.py, manual Eq. 4.20) interpolates linearly between the tabulated energies
     and would give a positive rate. This test uses the same linear interpolation: the cross
     section is positive somewhere in the window if a table interval that overlaps the window
     has a positive value at either end.
@@ -250,6 +251,7 @@ def crosssections(st: State, iz: int, ia: int, is_: int) -> None:
             else:
                 mt = "MT005"
             pfile = st.xspath + "xs/" + PARSYM[k0] + "-" + st.nuclide + "-" + mt + "." + st.libname
+            pfile = xslibrary.resolve(st, pfile)      # not in ISOTOPIA 2.23: user's copy first
             if not os.path.exists(pfile):
                 raise IsotopiaError(f" ISOTOPIA-error: Cross section file does not exist: {pfile}")
             E, xs = _read_xs_table(pfile)
@@ -279,13 +281,15 @@ def crosssections(st: State, iz: int, ia: int, is_: int) -> None:
     if override.strip():
         nucfile = "file.loc"
         csfile = override
-        # A missing xsfile is skipped, as in the Fortran, but not silently: missing_xs
+        # A missing xsfile is skipped, as in ISOTOPIA 2.23, but not silently: missing_xs
         # lists it in the warning written by rates._reactionrates.
         exists = os.path.exists(csfile)
     else:
         nucfile = PARSYM[k0] + "-" + st.nuclide + "-rp" + ZAstring + "." + st.libname
         csfile = st.xspath + "residual/" + nucfile
         exists = _residual_exists(st, csfile)
+        if exists:
+            csfile = xslibrary.resolve(st, csfile)    # not in ISOTOPIA 2.23: user's copy first
     if not exists:
         return
 
@@ -322,7 +326,7 @@ def crosssections(st: State, iz: int, ia: int, is_: int) -> None:
     finally:
         if copy:
             copy.close()
-    # Not in the Fortran: a window that falls between two tabulated energies (a thin target).
+    # Not in ISOTOPIA 2.23: a window that falls between two tabulated energies (a thin target).
     if k0 > 1 and not flagpositive and not st.fortran_defaults:
         flagpositive = _positive_in_window(Elist, xslist, st.Eback, st.Ebeam)
     st.Ein = _padded(Elist)
@@ -360,7 +364,7 @@ def _xs_label(iz: int, ia: int, is_: int) -> str:
 def missing_xs(st: State) -> list[str]:
     """Residual cross-section files that should exist but do not.
 
-    Not an ISOTOPIA feature: the Fortran silently skips a residual product
+    Not in ISOTOPIA 2.23, which silently skips a residual product
     whose file is absent, so a damaged or incomplete library drops that
     nuclide from the results without notice. Absence alone cannot be judged,
     because most (Z, A) in the scan window legitimately have no file and the
@@ -372,14 +376,19 @@ def missing_xs(st: State) -> list[str]:
       the total, g and m files (and n only when it has a second isomer);
     - a file named with the xsfile keyword does not exist.
 
-    A missing file for a nuclide without isomers is not detectable.
+    A missing file for a nuclide without isomers is not detectable. With ``crosspath y``
+    a file or directory counts as present if it is in either library (user.libs/ or the
+    default), the same lookup the run itself uses (``_residual_exists``).
     """
     found: list[str] = []
     for key, path in sorted(st.xsfile.items()):
         if path.strip() and not os.path.exists(path):
             found.append(_xs_label(*key) + ": xsfile does not exist: " + path)
     resdir = st.xspath + "residual/"
-    if not os.path.isdir(resdir):
+    d = resdir.rstrip("/")
+    if d not in st.residual_listing:                  # same cached listing as _residual_exists
+        st.residual_listing[d] = xslibrary.names(st, d)
+    if st.residual_listing[d] is None:                # in neither library
         found.append("all residual products: directory not found: " + resdir)
         return found
     for iz in range(st.Zcomp + 1, st.Zcomp - st.Zdepth - 1, -1):

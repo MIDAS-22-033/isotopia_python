@@ -3,16 +3,15 @@ nuclide_radiological_index.csv; the run test also needs isotopia.libs)."""
 from __future__ import annotations
 
 import io
-import os
 from pathlib import Path
 
 import pytest
 
 from isotopia_py import hazard as H
+from isotopia_py.inputdeck import data_directories
 
-ROOT = Path(__file__).resolve().parents[1]
-ISOTOPIA = Path(os.environ.get("ISOTOPIA_DIR") or ROOT.parent / "isotopia")
-LIBS = Path(os.environ.get("ISOTOPIA_LIBS") or ISOTOPIA.parent / "isotopia.libs")
+# Data folders inside this repository (samples/ and isotopia.libs/)
+ISOTOPIA, LIBS = (Path(d) for d in data_directories())
 
 
 def test_element_rows_and_classes():

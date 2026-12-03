@@ -1,4 +1,5 @@
-"""Production, depletion and decay of nuclides (equations.f90, activities.f90).
+"""Production, depletion and decay of nuclides (manual Eq. 4.2 and Appendix A; activities,
+Sec. 4.3).
 
 During irradiation the target depletes as N_T(t) = N_0 exp(-R_T t), where R_T
 is the total non-elastic reaction rate per target atom. Each product i is made
@@ -26,7 +27,7 @@ from .state import State
 def equations(st: State) -> None:
     """Number of nuclides of each product on the time grid.
 
-    The port of equations.f90 always runs first: it sets the time grid, N_0 and the
+    The analytic solution (manual Eq. 4.2) always runs first: it sets the time grid, N_0 and the
     bookkeeping. With double hitting (``st.flaghits``, the default; keyword 'hits'),
     the inventories are then replaced by those of the matrix solver with every nuclide
     in the window hit by the beam (``_equations_hits``).
@@ -47,14 +48,14 @@ def _decay_library(decay_dir: str):
 def run_decay_library(st: State):
     """Decay library of this run's data directory (``st.decaypath``), one per directory.
 
-    The run's own files/decay, wherever ``inputdeck.machine`` found it (ISOTOPIA_DIR,
-    files/ in this repository, or the Fortran's layout), and not decaylib's default.
+    The run's own files/decay (``files/decay/`` in this repository, as set by
+    inputdeck.checkfiles), read once per directory and shared by every run.
     """
     return _decay_library(st.decaypath or st.path + "files/decay/")
 
 
 def _equations_hits(st: State) -> None:
-    """Not in the Fortran: inventories with double hitting (daughters.irradiate_with_hits).
+    """Not in ISOTOPIA 2.23: inventories with double hitting (daughters.irradiate_with_hits).
 
     Every nuclide inside the port's window (Zdepth, Adepth) that has cross sections in
     the library is hit by the beam; decay follows the full decay network. The results
@@ -145,10 +146,10 @@ def _equations(st: State) -> None:
     Tir = float(st.Tir)
     N_0 = float(st.N_0)
 
-    # Fixed relative to equations.f90: start every isotope run of a natural
-    # target from empty inventories. The Fortran only zeroes the nuclides it
+    # Fixed relative to ISOTOPIA 2.23: start every isotope run of a natural
+    # target from empty inventories. ISOTOPIA only zeroes the nuclides it
     # is about to compute, so a nuclide produced from one isotope but absent
-    # from the next kept its old inventory, which activities.f90 then added
+    # from the next kept its old inventory, which its activity step then added
     # to the natural-element totals with the new isotope's abundance.
     st.Niso.clear()
     st.Nisorel.clear()

@@ -1,10 +1,10 @@
 """Complete decay data for the matrix solver, read from the ENDF-6 decay files.
 
-The literal port (``data.decaydata``, from decaydata.f90) keeps only the
+The literal port (``data.decaydata``) keeps only the
 half-life and the type of the *first* decay mode of each nuclide. The general
 Bateman solver in ``matrix.py`` needs every decay mode: its type, branching
 ratio and the isomeric state of the daughter. This module reads them from the
-same library ISOTOPIA ships, ``isotopia/files/decay/zZZZ`` (JEFF-3.1.1 radioactive
+same files as the port, ``files/decay/zZZZ`` in this repository (JEFF-3.1.1 radioactive
 decay data, manual Section 5.1), so the matrix and the port share one data source.
 
 ENDF-6 layout read here (File 8, MT 457, "radioactive decay data"):
@@ -23,7 +23,6 @@ Units: seconds and s^-1.
 from __future__ import annotations
 
 import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -192,11 +191,13 @@ def read_decay_file(path: str | Path) -> dict[Nuclide, NuclideDecay]:
 def default_decay_dir() -> Path:
     """Decay library directory, found the same way as ``inputdeck.machine``.
 
-    Uses ``$ISOTOPIA_DIR/files/decay``, or ``../isotopia/files/decay`` next to
-    this repository when ISOTOPIA_DIR is unset.
+    ``files/decay`` inside this repository (``inputdeck.data_directories``); the port never
+    looks outside its own folder.
     """
-    code_dir = os.environ.get("ISOTOPIA_DIR") or Path(__file__).resolve().parents[2] / "isotopia"
-    return Path(code_dir) / "files" / "decay"
+    # Imported here, so that loading decaylib does not load the input deck
+    from .inputdeck import data_directories
+
+    return Path(data_directories()[0]) / "files" / "decay"
 
 
 class DecayLibrary:

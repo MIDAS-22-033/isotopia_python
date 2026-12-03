@@ -1,4 +1,4 @@
-"""Figures of a finished run (not in the Fortran).
+"""Figures of a finished run (not in ISOTOPIA 2.23).
 
 All figures start from the State that ``run`` leaves behind: the same beam, target,
 reaction rates and, with double hitting (the default), the same network of hit
@@ -315,7 +315,7 @@ def plot_layers(st, path: str) -> list[dict]:
     target_cm = float(st.thickness) if st.thickness_given else float(st.Leff)
     stack = []
     for layer in sorted(st.layers, key=lambda la: la.number):
-        stack.append({"name": nuc(layer.Z).strip(), "number": layer.number, "cm": layer.thickness,
+        stack.append({"name": layer.material, "number": layer.number, "cm": layer.thickness,
                       "E_in": layer.E_in, "E_out": layer.E_out, "reached": layer.reached,
                       "reach": layer.reach, "target": False})
     tgt = {"name": f"{nuc(st.Ztarget).strip()}-{st.Atarget}" if st.Atarget else nuc(st.Ztarget).strip(),

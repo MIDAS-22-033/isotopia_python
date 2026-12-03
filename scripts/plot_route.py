@@ -15,7 +15,7 @@ Writes into --out (default runs/plots/<input name>):
 
 The DI is named like the optimal-route script: Cu64 (ground state), Tc99_m1 (isomer).
 --tmax sets the longest irradiation of the mass scan, e.g. 120h, 10d, 2y (default: 10
-DI half-lives). Needs ISOTOPIA_DIR / ISOTOPIA_LIBS as for isotopia_py.run.
+DI half-lives). Needs files/ and isotopia.libs/ in this repository, as for isotopia_py.run.
 """
 from __future__ import annotations
 

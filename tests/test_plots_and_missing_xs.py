@@ -7,7 +7,7 @@
 2. p + Mo-100 (single hit, for speed): the mass scan saturates at the analytic value
    P / lambda for a product made directly (Tc-99m's own production and decay), the decay
    tree has both routes to Tc-99m (direct and via Mo-99), and every figure is written.
-Needs isotopia/ and isotopia.libs/, else skipped.
+Needs isotopia.libs/ in this repository, else skipped.
 """
 from __future__ import annotations
 

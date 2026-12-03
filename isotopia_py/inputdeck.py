@@ -1,6 +1,6 @@
-"""Input handling: machine.f90, readinput.f90, convert.f90, getkeywords.f90,
-input.f90, checkkeyword.f90, checkvalue.f90, checkfiles.f90, conversion.f90
-and inputout.f90.
+"""Input handling: data folders, reading the input file (manual Ch. 3), keywords and their
+defaults, checks of keywords, values and files, unit factors, and the input echo
+(manual Sec. 6.1 and Table 6.1).
 """
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import datetime as _dt
 import os
 from pathlib import Path
 
-from . import data
+from . import data, srim, xslibrary
 from .constants import (NUMA, NUMISOM, NUMLINES, NUMZ, PARSYM, RHOTABLE, RHOTABLE_FORTRAN,
                         STOPPING_MODELS, nuc)
 from .fortran import S, ReadError, a, es, f, i, read_char, read_int, read_real, tab
@@ -22,61 +22,54 @@ def _fortran_path(p: str) -> str:
 
 
 # ----------------------------------------------------------------------------
-# machine.f90
+# Data folders
 # ----------------------------------------------------------------------------
 
-# This repository: the folder that holds isotopia_py/, and, when it stands alone, files/ and
-# isotopia.libs/
+# This repository: the folder that holds isotopia_py/, files/, samples/ and isotopia.libs/
 REPO = Path(__file__).resolve().parents[1]
 
 
 def data_directories() -> tuple[str, str]:
-    """Where the data are: the folder that holds ``files/`` and the cross-section library.
+    """Where the data are: always inside this repository.
 
-    Not in the Fortran, which takes both from ISOTOPIA_DIR (machine.f90). Order of search:
+    Not in ISOTOPIA 2.23, which sets both at installation (manual Sec. 2.1). The port stands
+    alone and never looks outside its own folder (no environment variables, no sibling
+    folders):
 
-    Folder holding ``files/`` (abundance, decay, neutron_spectra, photon_spectra)
-      1. the environment variable ISOTOPIA_DIR, if set (as for the Fortran);
-      2. this repository, if it has ``files/abundance/z001`` (stand-alone layout);
-      3. a folder ``isotopia`` next to this repository (the Fortran code).
-
-    Cross-section library (``isotopia.libs``)
-      1. the environment variable ISOTOPIA_LIBS, if set;
-      2. ``isotopia.libs`` inside this repository, if it exists (stand-alone layout);
-      3. ``isotopia.libs`` next to the folder found above (as for the Fortran).
+    - ``files/`` (abundance, decay, neutron_spectra, photon_spectra) and ``samples/`` in this
+      repository;
+    - the cross-section library in ``isotopia.libs/`` in this repository (downloaded, never
+      committed).
 
     Returns
     -------
     (str, str)
-        The two folders, with forward slashes and no trailing slash. They are not checked
-        for existence here.
+        The repository folder and its ``isotopia.libs`` folder, with forward slashes and no
+        trailing slash. They are not checked for existence here.
     """
-    code_dir = os.environ.get("ISOTOPIA_DIR", "")
-    if not code_dir:
-        if (REPO / "files" / "abundance" / "z001").is_file():
-            code_dir = str(REPO)
-        else:
-            guess = REPO.parent / "isotopia"
-            code_dir = str(guess) if guess.is_dir() else "/path/to/isotopia/"
-    code_dir = _fortran_path(code_dir)
-    if len(code_dir) > 1 and code_dir.endswith("/"):
-        code_dir = code_dir[:-1]
-    libs = os.environ.get("ISOTOPIA_LIBS", "")
-    if not libs and (REPO / "isotopia.libs").is_dir():
-        libs = str(REPO / "isotopia.libs")
-    if not libs:
-        k = code_dir.rfind("/")
-        libs = (code_dir[:k + 1] if k >= 0 else "./") + "isotopia.libs"
-    libs = _fortran_path(libs)
-    return code_dir, libs[:-1] if len(libs) > 1 and libs.endswith("/") else libs
+    code_dir = _fortran_path(REPO)
+    return code_dir, code_dir + "/isotopia.libs"
+
+
+def user_directory() -> str:
+    """Folder of the user's own cross sections: ``user.libs/`` in this repository.
+
+    Not in ISOTOPIA 2.23. Laid out like ``isotopia.libs/`` and read first with ``crosspath y``
+    (xslibrary.py). Like every data folder, it is inside the repository, never outside it.
+
+    Returns
+    -------
+    str
+        The folder, with forward slashes and no trailing slash; not checked for existence.
+    """
+    return _fortran_path(REPO) + "/user.libs"
 
 
 def machine(st: State) -> None:
     """Set data directories, date and user.
 
-    The data folders come from ``data_directories``: environment variables as for the
-    Fortran, else ``files/`` and ``isotopia.libs/`` inside this repository, else the
-    Fortran's layout of sibling folders.
+    The data folders come from ``data_directories``: ``files/`` and ``isotopia.libs/``
+    inside this repository, never outside it.
     """
     code_dir, libs = data_directories()
     st.path = code_dir + "/"
@@ -86,8 +79,7 @@ def machine(st: State) -> None:
         raise IsotopiaError(
             "ISOTOPIA error: data files not found.\n"
             f"Expected file: {st.path}files/abundance/z001\n"
-            "Put the 'files' folder of ISOTOPIA in this repository, or set the ISOTOPIA_DIR"
-            " environment variable to the isotopia directory.")
+            "The 'files' folder of ISOTOPIA must be inside this repository.")
     st.iso = 1
     st.natstring = ["    "] * len(st.natstring)
     st.isonum = 1
@@ -96,10 +88,10 @@ def machine(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# readinput.f90, convert.f90, getkeywords.f90
+# Reading the input file (manual Ch. 3)
 # ----------------------------------------------------------------------------
 
-_CASE_KEYS = ["abundance", "crosspath", "format", "source", "user", "xsfile"]
+_CASE_KEYS = ["abundance", "format", "source", "user", "xsfile"]
 
 
 def convert(line: str) -> str:
@@ -120,7 +112,7 @@ def readinput(st: State, lines: list[str]) -> None:
     if len(lines) >= NUMLINES:
         raise IsotopiaError(
             f" ISOTOPIA-error: Number of input lines exceeds{i(NUMLINES, 5)}\n"
-            " numlines in A0_isotopia_mod.f90 should be increased")
+            " NUMLINES in isotopia_py/constants.py should be increased")
     st.inline = [convert(ln.rstrip("\r\n")[:LINELEN].ljust(LINELEN)) for ln in lines]
 
 
@@ -148,7 +140,7 @@ def _read_error(line: str, detail: str = "") -> IsotopiaError:
 
 
 # ----------------------------------------------------------------------------
-# input.f90
+# Keywords and defaults (manual Sec. 6.1, Table 6.1)
 # ----------------------------------------------------------------------------
 
 def read_keywords(st: State) -> None:
@@ -186,11 +178,12 @@ def read_keywords(st: State) -> None:
     st.targetmass_input = S(-1)
     st.fluxtotal = S(1e14)
     st.flagdecay = True
-    st.flaghits = not st.fortran_defaults      # not in the Fortran: double hitting
+    st.flaghits = not st.fortran_defaults      # not in ISOTOPIA 2.23: double hitting
     st.flagZAoutput = False
     st.flagcross = False
     st.flagselfshield = True
     st.xsfile = {}
+    st.userpath = ""            # not in ISOTOPIA 2.23: user cross-section folder (crosspath)
     st.source = "ISOTOPIA"
     st.oformat = "YANDF-0.4"
 
@@ -238,10 +231,11 @@ def read_keywords(st: State) -> None:
             elif key == "stopping":
                 st.stopping = read_char(val, 8, st.stopping)
             elif key == "layer":
-                # Not in the Fortran:  layer <n> <element> <thickness in cm> [density]
+                # Not in ISOTOPIA 2.23:  layer <n> <element or alloy> <thickness in cm> [density]
                 #                 or:  layer <n> target
                 # n is the position along the beam (the beam crosses layer 1 first). The
-                # element is a symbol or Z, as for 'element'; -1 marks "not recognised".
+                # element is a symbol or Z, as for 'element'; -1 marks "not recognised". An
+                # alloy is a name from srim_tables/alloys.csv, e.g. SS316 (Z = 0).
                 number = read_int(val)
                 elem = word[3]
                 if elem.strip() == "target":
@@ -250,14 +244,18 @@ def read_keywords(st: State) -> None:
                             " ISOTOPIA-error: the target is given twice in the layers")
                     st.target_layer = number
                     continue
-                if "0" <= elem[:1] <= "9":
+                alloy = next((name for name in srim.alloy_inputs()
+                              if name.lower() == elem.strip().lower()), "")
+                if alloy:
+                    z = 0
+                elif "0" <= elem[:1] <= "9":
                     z = read_int(elem)
                 else:
                     symbol = elem[:1].upper() + elem[1:2].ljust(1)
                     z = next((iz for iz in range(1, NUMZ + 1) if nuc(iz) == symbol), -1)
                 rho = float(read_real(word[5], -1.0)) if word[5].strip() else -1.0
                 st.layers.append(Layer(number=number, Z=z, thickness=float(read_real(word[4])),
-                                       rho=rho))
+                                       rho=rho, alloy=alloy))
             elif key == "fgamma":
                 st.fgamma = real(val, st.fgamma)
             elif key == "timeunit":
@@ -301,17 +299,20 @@ def read_keywords(st: State) -> None:
             elif key == "fluxtotal":
                 st.fluxtotal = real(val, st.fluxtotal)
             elif key == "crosspath":
-                # All non-blank characters from column 11 on, written over the
-                # start of the existing crosspath (the rest is not cleared).
-                new = "".join(c for c in line[10:LINELEN] if c != " ")
-                st.crosspath = new + st.crosspath[len(new):]
+                # Not as in ISOTOPIA 2.23, where crosspath names the library folder: 'y' reads
+                # the user's own tables in user.libs/ first and the default library for the
+                # rest, file by file (xslibrary.py); 'n', the default, the default library only.
+                if ch not in ("y", "n"):
+                    raise _read_error(line, "crosspath takes y or n: your own cross sections"
+                                            " go in user.libs/ in this repository")
+                st.userpath = user_directory() + "/" if ch == "y" else ""
             elif key == "xsfile":
                 iz = read_int(word[2])
                 ia = read_int(word[3])
                 if iz < 0 or iz > NUMZ or ia < 0 or ia > NUMA:
                     raise IsotopiaError(
                         f" ISOTOPIA-error: Z, A index out of range {line.rstrip()}")
-                # Fixed relative to input.f90, which stored the file under the
+                # Fixed relative to ISOTOPIA 2.23, which stored the file under the
                 # isomer index of the previous xsfile line (read after use).
                 is_ = -1
                 try:
@@ -332,7 +333,7 @@ def read_keywords(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# checkkeyword.f90
+# Check that every keyword exists
 # ----------------------------------------------------------------------------
 
 _KEYWORDS = {
@@ -354,7 +355,7 @@ def checkkeyword(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# checkvalue.f90
+# Check the values (ranges of manual Sec. 6.1)
 # ----------------------------------------------------------------------------
 
 def checkvalue(st: State) -> None:
@@ -366,6 +367,8 @@ def checkvalue(st: State) -> None:
     if st.ptype0 not in PARSYM:
         stop(f"Wrong symbol for projectile: {st.ptype0}")
     st.k0 = PARSYM.index(st.ptype0)
+    if st.userpath and not os.path.isdir(st.userpath):
+        stop(f"crosspath y: the folder user.libs is missing from this repository: {st.userpath}")
     if st.Ztarget == 0 and st.Starget == "  ":
         stop("element must be given")
     if st.Ztarget == 0:
@@ -390,7 +393,7 @@ def checkvalue(st: State) -> None:
         if st.Ebeam <= 0 or st.Ebeam > 250:
             stop("0 < Ebeam < 250 MeV")
         if st.k0 > 1 and st.thickness_given:
-            # Not in the Fortran: the target is defined by its thickness, and Eback is
+            # Not in ISOTOPIA 2.23: the target is defined by its thickness, and Eback is
             # solved from it in rates.setup_stopping once the density is known.
             if st.Eback != S(-1):
                 stop("give either Eback or thickness for a charged-particle target, not both")
@@ -430,7 +433,7 @@ def checkvalue(st: State) -> None:
         stop("0 < rhotarget <= 100.")
     if st.stopping not in ("",) + STOPPING_MODELS:
         stop("stopping must be equal to " + " or ".join(STOPPING_MODELS))
-    # Not in the Fortran: the stack of numbered layers, one of which is the target
+    # Not in ISOTOPIA 2.23: the stack of numbered layers, one of which is the target
     if (st.layers or st.target_layer) and st.k0 <= 1:
         stop("layers are for charged-particle beams (projectile p or a), not for neutrons or photons")
     if st.layers and not st.target_layer:
@@ -441,11 +444,13 @@ def checkvalue(st: State) -> None:
              f" the input has {', '.join(str(n) for n in numbers)}")
     for layer in st.layers:
         n = layer.number
-        if not 1 <= layer.Z <= NUMZ:
-            stop(f"layer {n}: wrong element")
+        if not layer.alloy and not 1 <= layer.Z <= NUMZ:
+            stop(f"layer {n}: wrong element or alloy (alloys: {', '.join(srim.alloy_inputs())})")
         if layer.thickness <= 0 or layer.thickness > 10000:
             stop(f"layer {n}: 0 < thickness <= 10000 cm")
-        if layer.rho == -1.0:
+        if layer.alloy and layer.rho == -1.0:
+            layer.rho = float(srim.alloy_inputs()[layer.alloy]["density_g_cm3"])
+        elif layer.rho == -1.0:
             if RHOTABLE[layer.Z - 1] is None:
                 stop(f"layer {n}: no verified density for {nuc(layer.Z).strip()};"
                      " give its density in g/cm^3 after the thickness")
@@ -473,7 +478,7 @@ def checkvalue(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# checkfiles.f90
+# Check that the data files exist
 # ----------------------------------------------------------------------------
 
 def checkfiles(st: State) -> None:
@@ -483,6 +488,7 @@ def checkfiles(st: State) -> None:
     st.xspath = st.crosspath.rstrip() + nucpath + st.libname + "/tables/"
     mt = "MT003" if st.k0 == 1 else "MT005"
     pfile = st.xspath + "xs/" + PARSYM[st.k0] + "-" + st.nuclide + "-" + mt + "." + st.libname
+    pfile = xslibrary.resolve(st, pfile)      # not in ISOTOPIA 2.23: the user's copy first
     if not os.path.exists(pfile):
         raise MissingCrossSectionError(f" ISOTOPIA-error: Cross section file does not exist: {pfile}")
     st.decaypath = st.path + "files/decay/"
@@ -492,7 +498,7 @@ def checkfiles(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# conversion.f90
+# Unit factors (keywords radiounit, yieldunit, timeunit, currentunit, massunit)
 # ----------------------------------------------------------------------------
 
 _RADIO = {"bq": ("Bq", 1.0), "kbq": ("kBq", 1.0e-3), "mbq": ("MBq", 1.0e-6),
@@ -524,7 +530,7 @@ def conversion(st: State) -> None:
 
 
 # ----------------------------------------------------------------------------
-# inputout.f90
+# Input echo with defaults (manual Sec. 7.1)
 # ----------------------------------------------------------------------------
 
 def yesno(flag: bool) -> str:
@@ -558,6 +564,8 @@ def inputout(st: State) -> None:
     w(tab(" source    " + st.source.rstrip(), 28, "source       source for this calculation"))
     w(tab(" format    " + st.oformat.rstrip(), 28, "oformat      format for output"))
     w(" crosspath " + st.crosspath.rstrip() + "   crosspath    directory containing cross sections ")
+    if st.userpath:    # not in ISOTOPIA 2.23
+        w(" crosspath           y     userpath     read the user cross sections in user.libs/ first")
     w(" #")
     w(" # Nuclear reaction")
     w(" #")
@@ -576,6 +584,10 @@ def inputout(st: State) -> None:
             w(" Eback             " + f(st.Eback, 7, 3) + " Eback        lower end of energy range in MeV")
         if st.k0 > 1 and st.stopping:
             w(" stopping          " + a(st.stopping, 7) + " stopping     stopping power model")
+        if st.medium:      # not in ISOTOPIA 2.23: an element of an alloy layer
+            name, rho, _ = st.medium
+            w(f" medium            {name:7} medium       the target element in alloy {name}: rho is its"
+              f" weight fraction of {rho:g} g/cm^3; stopping from the alloy's SRIM table")
         w(" Ibeam             " + f(st.Ibeam_input, 7, 3) + " Ibeam_input  beam current in " + st.cstr.rstrip())
         for n in range(1, len(st.layers) + 2 if st.target_layer else 1):
             if n == st.target_layer:
@@ -583,7 +595,7 @@ def inputout(st: State) -> None:
                   + str(n) + " along the beam")
                 continue
             layer = next(la for la in st.layers if la.number == n)
-            w(" layer " + i(n, 2) + " " + a(nuc(layer.Z), 2) + es(layer.thickness, 13, 6)
+            w(" layer " + i(n, 2) + " " + layer.material.ljust(2) + es(layer.thickness, 13, 6)
               + "    layers       thickness in cm; density" + es(layer.rho, 13, 6) + " g/cm^3")
     w(" fgamma            " + f(st.fgamma, 7, 3) + " fgamma       electron-to-photon conversion effiency")
     w(" #")
@@ -621,14 +633,14 @@ def inputout(st: State) -> None:
       + "     Adepth       depth to which A numbers are scanned for cross sections")
     w(" decay               " + yesno(st.flagdecay)
       + "     flagdecay    flag to include decay of nuclides (n only for diagnosis) ")
-    if not st.fortran_defaults:     # not in the Fortran
+    if not st.fortran_defaults:     # not in ISOTOPIA 2.23
         w(" hits                " + yesno(st.flaghits)
           + "     flaghits     flag to hit reaction products with the beam (double hitting)")
     w()
 
 
 def isotopiainput(st: State, lines: list[str] | None = None) -> None:
-    """isotopiainput.f90: read, check and echo the input."""
+    """Read, check and echo the input."""
     readinput(st, lines or [])
     read_keywords(st)
     checkkeyword(st)

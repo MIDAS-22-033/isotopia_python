@@ -2,11 +2,10 @@
 
 Lines are matched one to one. Non-numeric text must agree exactly; numbers
 are compared by relative difference. Header lines that legitimately differ
-between runs (user, date, cross-section path) are skipped, as in the Fortran
-samples/verify script.
+between runs (user, date, cross-section path) are skipped.
 
-ISOTOPIA works in single precision, so two correct builds (even two Fortran
-builds on different platforms) differ in the last digit. Two places amplify
+ISOTOPIA works in single precision, so two correct builds (even two builds of
+ISOTOPIA 2.23 on different platforms) differ in the last digit. Two places amplify
 that noise, and are compared accordingly:
 
 * "N years N days N hours N minutes N seconds" strings are compared as total

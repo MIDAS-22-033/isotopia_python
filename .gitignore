@@ -6,3 +6,6 @@ __pycache__/
 /isotopia.libs/
 # Stand-alone copy of the SRIM tables; the code reads isotopia_py/srim_tables/
 /SRIM tables/
+# The user's own cross sections (crosspath y): kept locally, only the README is committed
+/user.libs/*
+!/user.libs/README.md

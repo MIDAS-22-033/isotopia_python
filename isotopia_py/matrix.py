@@ -22,9 +22,9 @@ exact solution at any time t is the matrix exponential N(t) = exp(M t) N(0)
 the time grid only chooses output points: there is no step size and no error
 that builds up from one point to the next.
 
-Compared with the analytic port (kinetics.py / equations.f90) this treats
-every decay branch, isomeric transitions and decay chains of any length,
-which removes defects 1-4 in claude/equations_f90_findings.md.
+Compared with the analytic solution (kinetics.py, manual Eq. 4.2) this treats
+every decay branch, isomeric transitions and decay chains of any length
+(the differences from ISOTOPIA are listed in irradiation.py).
 
 Numerics: nuclides are ordered so that every product comes before what
 makes it (daughters before parents, reaction products before the target).

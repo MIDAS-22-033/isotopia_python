@@ -3,16 +3,15 @@ from __future__ import annotations
 
 import io
 import math
-import os
 from pathlib import Path
 
 from isotopia_py.decaylib import DecayMode, NuclideDecay, default_decay_dir
+from isotopia_py.inputdeck import data_directories
 
-# ISOTOPIA code directory (decay files, samples) and cross-section library, as in test_samples.py
-ROOT = Path(__file__).resolve().parents[1]
-ISOTOPIA = Path(os.environ.get("ISOTOPIA_DIR") or ROOT.parent / "isotopia")
+# Data folders as the code finds them, all inside this repository: files/ and samples/, and
+# the cross-section library isotopia.libs/
+ISOTOPIA, LIBS = (Path(d) for d in data_directories())
 SAMPLES = ISOTOPIA / "samples"
-LIBS = Path(os.environ.get("ISOTOPIA_LIBS") or ISOTOPIA.parent / "isotopia.libs")
 DECAY_DIR = default_decay_dir()
 
 

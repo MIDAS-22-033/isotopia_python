@@ -6,7 +6,7 @@ Usage:  python scripts/srim/check_tables.py <particle> element_data.csv <output 
    and by the footer factor for MeV/(mg/cm2) (0.602214/M) equals the sheet mass.
 2. SRIM's gas flag is set exactly for srim_phase == gas.
 3. Every file has the same energy grid, 1 keV to 250 MeV.
-4. Electronic stopping vs ISOTOPIA's Bethe-Bloch (stoppingpower.f90 lines 42-58) at 10-250 MeV.
+4. Electronic stopping vs ISOTOPIA's Bethe-Bloch (manual Eqs. 4.29-4.32) at 10-250 MeV.
 """
 import csv
 import math
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 NA = 6.02214076e23
-ION = {                                                          # constants.f90 lines 46, 48
+ION = {                                                          # isotopia_py.constants PARZ, PARMASS
     "p": (1, 1.00782495281),
     "d": (1, 2.01410195518),
     "t": (1, 3.01604916211),
@@ -31,7 +31,8 @@ sheet = {int(r["Z"]): r for r in csv.DictReader(open(CSV, encoding="utf-8-sig"))
 
 
 def bethe(E, Z, A, rho):
-    """stoppingpower.f90 (Leo 1994) in MeV/cm; A = sheet mass instead of the integer A."""
+    """ISOTOPIA's Bethe-Bloch, manual Eq. 4.29 (Leo 1994), in MeV/cm; A = sheet mass instead of
+    the integer A."""
     pmass, emass = ion_mass * 931.49410242, 0.510998950
     beta = math.sqrt(E * (E + 2 * pmass)) / (E + pmass)
     Imean = Z * (9.76 + 58.8 * Z ** -1.19) * 1e-6

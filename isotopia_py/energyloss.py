@@ -1,7 +1,7 @@
-"""Energy loss of a charged particle through a layer of given thickness (new; not in the Fortran).
+"""Energy loss of a charged particle through a layer of given thickness (new; not in ISOTOPIA 2.23).
 
 ISOTOPIA takes the energies entering and leaving the target, Ebeam and Eback, and returns the
-thickness (manual Eq. 4.23, reactionrates.f90 lines 158-169):
+thickness (manual Eq. 4.23):
 
     L_eff = integral from Eback to Ebeam of dE / S(E)                     [cm]
 
