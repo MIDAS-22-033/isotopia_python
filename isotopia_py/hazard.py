@@ -1,8 +1,8 @@
 """Handling-hazard indices for targets and products.
 
 A proxy for how expensive / dangerous it is to handle an irradiated target or to
-separate a product. Two data files, exported from Element_Hazard_Levels.xlsx
-(rebuilt by element-prices/build_hazard_index.py):
+separate a product. Two data files in ``isotopia_py/data/``, exported from the team
+workbook Element_Hazard_Levels.xlsx:
 
 * ``element_hazard.csv`` -- one row per element (and a few isotopes), keyed like
   ``element_economics.csv``: ``(Z, A, isomer)`` with ``A = 0, isomer = -1`` for
@@ -19,13 +19,13 @@ Scores run 0-10; ``*_index`` values are score / 10 (0-1, like the price indices)
 Classes: 0 Negligible, 1 Very low, 2 Low, 3 Moderate, 4 Elevated, 5 High,
 6 Very high, 7 Severe.
 
-Files are looked up in ``$ISOTOPIA_HAZARD`` / ``$ISOTOPIA_NUCLIDE_HAZARD`` if
-set, otherwise in ``isotopia_py/data/``.
+Both files are in ``isotopia_py/data/`` in this repository (no environment variable can
+point elsewhere); ``load(path)`` / ``load_nuclides(path)`` read other copies only when a
+caller passes their paths.
 """
 from __future__ import annotations
 
 import csv
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -120,17 +120,15 @@ def _num(s) -> Optional[float]:
     return None if s in ("", None) else float(s)
 
 
-def _path(path, env: str, default: Path) -> Path:
-    if path is not None:
-        return Path(path)
-    return Path(os.environ[env]) if os.environ.get(env) else default
+def _path(path, default: Path) -> Path:
+    return Path(path) if path is not None else default
 
 
 @lru_cache(maxsize=4)
 def load(path: Optional[str] = None) -> dict[tuple[int, int, int], dict]:
     """Element table ``{(Z, A, isomer): row}``. Cached per path."""
     table: dict[tuple[int, int, int], dict] = {}
-    with open(_path(path, "ISOTOPIA_HAZARD", _DEFAULT_ELEMENT), newline="", encoding="utf-8") as fh:
+    with open(_path(path, _DEFAULT_ELEMENT), newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             table.setdefault((int(row["z"]), int(row["a"]), int(row["isomer"])), row)
     return table
@@ -140,7 +138,7 @@ def load(path: Optional[str] = None) -> dict[tuple[int, int, int], dict]:
 def load_nuclides(path: Optional[str] = None) -> dict[tuple[int, int, int], dict]:
     """Nuclide table ``{(Z, A, isomer): row}``. Cached per path."""
     table: dict[tuple[int, int, int], dict] = {}
-    with open(_path(path, "ISOTOPIA_NUCLIDE_HAZARD", _DEFAULT_NUCLIDE), newline="", encoding="utf-8") as fh:
+    with open(_path(path, _DEFAULT_NUCLIDE), newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             table[(int(row["z"]), int(row["a"]), int(row["isomer"]))] = row
     return table

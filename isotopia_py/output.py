@@ -1,5 +1,5 @@
-"""Output: the summary and per-nuclide .act files (prodout.f90) and the merged
-files for natural targets (the second half of natural.f90).
+"""Output: the summary and per-nuclide .act files (manual Sec. 7.1) and the merged
+files for natural targets (keyword mass 0, manual Sec. 6.1).
 """
 from __future__ import annotations
 
@@ -46,14 +46,14 @@ def _act_parameters(st: State, fh, key, N0, rate, lam, init_rate, act_eoi, spec_
     """The 'parameters' block shared by per-isotope and natural .act files."""
     id4 = 4
     if with_sacs:
-        # prodout.f90
+        # per-isotope .act file
         if st.k0 != 1:
             yandf.write_real(fh, id4, "E-Beam [MeV]", st.Ebeam)
             if st.k0 > 1:
                 yandf.write_real(fh, id4, "E-Back [MeV]", st.Eback)
             yandf.write_real(fh, id4, "Beam current [" + st.cstr + "]", st.Ibeam_input)
     else:
-        # natural.f90
+        # merged .act file of a natural target
         if st.k0 > 1:
             yandf.write_real(fh, id4, "E-Beam [MeV]", st.Ebeam)
             yandf.write_real(fh, id4, "E-Back [MeV]", st.Eback)
@@ -94,11 +94,11 @@ def _write_act(st: State, filename: str, key, finalnuclide: str, write_params, r
 
 
 def _layers_out(st: State) -> None:
-    """Table of the stack along the beam, one row per numbered layer (not in the Fortran).
+    """Table of the stack along the beam, one row per numbered layer (not in ISOTOPIA 2.23).
 
     Energies are mean energies in MeV. Heat is the beam power left in the layer in kW,
     1000 * Ibeam [A] * (E-in - E-out) [MeV] / projectile charge number, as for the target
-    (reactionrates.f90 line 171).
+    (manual Sec. 7.1, 'Produced heat in target').
     """
     w = st.write
     kw_per_mev = S(1000) * st.Ibeam / S(PARZ[st.k0])
@@ -121,11 +121,11 @@ def _layers_out(st: State) -> None:
             continue
         layer = layers[n]
         if not layer.reached:
-            w(i(n, 6) + "  " + a(nuc(layer.Z).strip(), 8)
+            w(i(n, 6) + "  " + a(layer.material, 8)
               + es(layer.thickness, 16, 6) + es(layer.rho, 18, 6) + "   not reached by the beam")
         else:
             note = f"   beam stops at {layer.reach:.6E} cm" if layer.E_out == 0.0 else ""
-            row(n, nuc(layer.Z).strip(), layer.thickness, layer.rho, layer.E_in,
+            row(n, layer.material, layer.thickness, layer.rho, layer.E_in,
                 layer.E_out, kw_per_mev * S(layer.E_in - layer.E_out), note)
 
 
@@ -138,7 +138,7 @@ def prodout(st: State) -> None:
     w(" Maximal irradiation time [s]: " + time_string(st.Tir, st.Tirrad[1:]))
     w(" Cooling time [s]: " + time_string(st.Tco, st.Tcool[1:]))
     if st.k0 != 1:
-        if st.layers:    # not in the Fortran: Ebeam was given before the front layers
+        if st.layers:    # not in ISOTOPIA 2.23: Ebeam was given before the front layers
             w(" Beam energy before the layers [MeV]:" + es(st.Ebeam_incident, 15, 6))
         w(" E-beam [MeV]:" + es(st.Ebeam, 15, 6))
         if st.k0 > 1:
@@ -147,7 +147,7 @@ def prodout(st: State) -> None:
         w(" Beam current [" + st.cstr + "]: " + f(st.Ibeam_input, 12, 3))
     w(" Target material density [g/cm^3]:" + es(st.rho_target, 15, 6))
     w(" Target area [cm^2]:" + es(st.Area, 15, 6))
-    # Not in the Fortran: the stopping-power model and, if it was given, the thickness
+    # Not in ISOTOPIA 2.23: the stopping-power model and, if it was given, the thickness
     if st.k0 > 1 and not st.fortran_defaults:
         model = {"srim": "SRIM table " + a(st.ptype0, 1) + "_in_" + nuc(st.Ztarget).strip() + ".txt",
                  "bethe": "Bethe-Bloch formula"}[st.stopping_model]
@@ -256,7 +256,7 @@ def _half_life_text(half_life) -> str:
 
 
 def hits_out(st: State) -> None:
-    """Not in the Fortran: double-hitting summary and missing cross sections.
+    """Not in ISOTOPIA 2.23: double-hitting summary and missing cross sections.
 
     Written to the main output after the products of each target isotope. Nuclides in the
     window with no cross sections are listed in ``missing_cross_sections.txt`` when they
@@ -269,7 +269,7 @@ def hits_out(st: State) -> None:
     w = st.write
     rep = st.hits_report or {}
     w()
-    w(" Double hitting (not in the Fortran): reaction products inside the window are hit by")
+    w(" Double hitting (not in ISOTOPIA 2.23): reaction products inside the window are hit by")
     w(" the beam too; decay follows the full decay network (keyword 'hits n' turns it off)")
     if "error" in rep:
         w(" ISOTOPIA-warning: double hitting not applied, the results above are single-hit:")
@@ -300,6 +300,41 @@ def hits_out(st: State) -> None:
             fh.write(f"{st.targetnuclide.strip():8s} {label(n):10s} {_half_life_text(half_life)}\n")
 
 
+USER_XS_FILE = "user_cross_sections.txt"
+
+
+def user_library_out(st: State) -> None:
+    """Not in ISOTOPIA 2.23: which cross-section tables came from the user library (user.libs/).
+
+    Written at the end of the main output when the input has ``crosspath y``, with the full
+    list in ``user_cross_sections.txt`` (paths relative to the library, then the file read).
+    Tables from two sources need not agree with each other, hence the warning.
+    """
+    w = st.write
+    used = sorted(st.user_tables.items())
+    w()
+    w(" User cross sections (not in ISOTOPIA 2.23; crosspath y): each table is read from the user")
+    w(" library when it has it, else from the default library")
+    w("   user library:    " + st.userpath)
+    w("   default library: " + st.crosspath)
+    if used:
+        w(f" ISOTOPIA-warning: {len(used)} cross-section table(s) taken from the user library"
+          f" (listed in {USER_XS_FILE});")
+        w("   the rest come from the default library, and data from the two sources need not be"
+          " consistent")
+        w("   (e.g. user residual-production cross sections against the default non-elastic"
+          " cross section)")
+    else:
+        w(" ISOTOPIA-warning: no table in the user library was used; check that it follows the"
+          " library's layout,")
+        w("   e.g. p/Mo100/iaea.2026/tables/residual/p-Mo100-rp043099m.iaea.2026")
+    with open(os.path.join(st.outdir, USER_XS_FILE), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(f"# Cross-section tables taken from the user library {st.userpath}\n"
+                 f"# instead of the default library {st.crosspath}\n"
+                 "# table (relative to the library)  file read\n")
+        fh.writelines(f"{rel}  {path}\n" for rel, path in used)
+
+
 def _product_keys(st: State) -> list[tuple[int, int, int]]:
     keys = []
     for iz in range(st.Zcomp + 1, st.Zcomp + 1 - st.Zdepth - 1, -1):
@@ -311,7 +346,7 @@ def _product_keys(st: State) -> list[tuple[int, int, int]]:
 
 
 def natural_output(st: State) -> None:
-    """Merge the per-isotope results of a natural target (natural.f90)."""
+    """Merge the per-isotope results of a natural target (keyword mass 0, manual Sec. 6.1)."""
     yfac = _yield_factor(st)
     st.write()
     st.targetnuclide = st.Starget.strip() + "0"
@@ -384,31 +419,45 @@ def layer_products(sub: State) -> list[tuple[tuple[int, int, int], float, float]
 
 
 def layer_production_out(st: State, results) -> None:
-    """Summary of the isotope production in the layers (not in the Fortran).
+    """Summary of the isotope production in the layers (not in ISOTOPIA 2.23).
 
     Parameters
     ----------
     st : State
         The target run; the summary goes to its output.
-    results : list of (Layer, folder, State or None, message)
+    results : list of (Layer, folder, runs)
         One entry per layer the beam reaches, from run.layer_production: the layer, the name
-        of its output folder, its finished run (None if it failed) and the error message.
+        of its output folder and its runs, a list of (element, weight fraction, finished run
+        or None if it failed, error message). An element layer has one run; an alloy layer
+        has one per element, and its products are summed over them.
     """
     w = st.write
     w()
     w(" Isotope production in the layers")
-    w(" Each layer is run as a target of its natural element; full output in the folder given.")
-    w(" Activities at the end of irradiation; only the primary beam is followed.")
-    for layer, folder, sub, message in results:
-        element = nuc(layer.Z).strip()
+    w(" Each layer is run as a target of its natural element; an alloy layer once per element,")
+    w(" at its weight fraction of the density with the alloy's stopping power, summed over the")
+    w(" elements. Full output in the folder given; activities at the end of irradiation; only")
+    w(" the primary beam is followed.")
+    for layer, folder, runs in results:
+        name = layer.material
         w()
-        w(f" Layer {layer.number} ({element}), {layer.E_in:.6f} -> {layer.E_out:.6f} MeV,"
+        w(f" Layer {layer.number} ({name}), {layer.E_in:.6f} -> {layer.E_out:.6f} MeV,"
           f" folder {folder}")
-        if sub is None:
-            w(f" ISOTOPIA-warning: no production calculated for layer {layer.number} ({element}):")
+        if layer.alloy:
+            w("   Elements (weight fraction): "
+              + ", ".join(f"{element} {share:g}" for element, share, _, _ in runs))
+        failed = [(element, message) for element, _, sub, message in runs if sub is None]
+        for element, message in failed:
+            where = (f"{element} in layer {layer.number} ({name})" if layer.alloy
+                     else f"layer {layer.number} ({name})")
+            w(f" ISOTOPIA-warning: no production calculated for {where}:")
             w("   " + message.replace("ISOTOPIA-error: ", ""))
+        done = [sub for _, _, sub, _ in runs if sub is not None]
+        if not done:
             continue
-        products = layer_products(sub)
+        if layer.alloy and failed:
+            w(f"   The products below leave out {', '.join(e for e, _ in failed)}.")
+        products = layer_products(done[0]) if len(done) == 1 else _summed_products(done)
         if not products:
             w("   no radioactive products")
             continue
@@ -419,5 +468,24 @@ def layer_production_out(st: State, results) -> None:
     for layer in st.layers:
         if not layer.reached:
             w()
-            w(f" Layer {layer.number} ({nuc(layer.Z).strip()}): not reached by the beam,"
+            w(f" Layer {layer.number} ({layer.material}): not reached by the beam,"
               " no production")
+
+
+def _summed_products(runs: list[State]) -> list[tuple[tuple[int, int, int], float, float]]:
+    """Radioactive products of several runs (the elements of an alloy layer), summed.
+
+    Activities [Bq] at the end of irradiation add up nuclide by nuclide. If one run lists a
+    nuclide by isomer and another only as a total (I = -1), the isomers are added into the
+    total, so nothing is counted twice. Most active first, as ``layer_products``.
+    """
+    total, thalf = {}, {}
+    for sub in runs:
+        for key, act, half in layer_products(sub):
+            total[key] = total.get(key, 0.0) + act
+            thalf.setdefault(key, half)
+    for iz, ia, is_ in [key for key in total if key[2] == -1]:
+        for m in (0, 1, 2):
+            if (iz, ia, m) in total:
+                total[(iz, ia, -1)] += total.pop((iz, ia, m))
+    return sorted(((key, act, thalf[key]) for key, act in total.items()), key=lambda x: -x[1])

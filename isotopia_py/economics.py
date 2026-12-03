@@ -16,8 +16,9 @@ For each region (``"us"``, ``"eu"``, ``"cn"``) a row gives:
 * ``obtainability``    0-1, 0 = easiest to obtain in that region, 1 = hardest
                        (None if the element is not ranked)
 
-The data file is looked up in ``$ISOTOPIA_ECONOMICS`` if set, otherwise in
-``isotopia_py/data/element_economics.csv``.
+The data file is ``isotopia_py/data/element_economics.csv`` in this repository (no
+environment variable can point elsewhere); ``load(path)`` reads another copy only when a
+caller passes its path.
 """
 from __future__ import annotations
 
@@ -59,10 +60,7 @@ def _num(s: str) -> Optional[float]:
 
 
 def _path(path: Optional[str | os.PathLike]) -> Path:
-    if path is not None:
-        return Path(path)
-    env = os.environ.get("ISOTOPIA_ECONOMICS")
-    return Path(env) if env else _DEFAULT
+    return Path(path) if path is not None else _DEFAULT
 
 
 @lru_cache(maxsize=4)

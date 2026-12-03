@@ -1,9 +1,8 @@
 """Run the ISOTOPIA sample cases through the Python port and compare them
 with the reference outputs shipped in samples/*/org.
 
-Needs the cross-section library (isotopia.libs in this repository, or ISOTOPIA_LIBS)
-and the samples folder next to files/ (in this repository, or ISOTOPIA_DIR). Without it the
-sample tests are skipped.
+Needs the cross-section library in isotopia.libs/ and the samples/ folder, both inside this
+repository. Without the library the sample tests are skipped.
 
     pytest                      # every sample (a few minutes)
     pytest -k Mo100             # one sample
@@ -20,12 +19,11 @@ from isotopia_py.inputdeck import data_directories
 from isotopia_py.run import run
 
 ROOT = Path(__file__).resolve().parents[1]
-# Data folders as the code finds them: environment variables, else inside this repository,
-# else the Fortran's sibling folders. The samples are next to files/.
+# Data folders as the code finds them, inside this repository. The samples are next to files/.
 ISOTOPIA, LIBS = (Path(d) for d in data_directories())
 SAMPLES = ISOTOPIA / "samples"
 
-# Files where the Fortran itself differs between platforms: a stable nuclide
+# Files where ISOTOPIA 2.23 itself differs between platforms: a stable nuclide
 # fed only by decay of a very long-lived parent, computed as the difference of
 # nearly equal terms. Compared more loosely.
 LOOSE = {"Ru099.act": 1e-2}
@@ -43,7 +41,7 @@ def _libs_available() -> bool:
 
 def _run(case: str, outdir: Path):
     inp = SAMPLES / case / "org" / "isotopia.inp"
-    # The reference outputs were made with the Fortran's density table and Bethe-Bloch
+    # The reference outputs were made with ISOTOPIA 2.23's density table and Bethe-Bloch
     # stopping power. The port's defaults are now the group's 25 degC densities and SRIM
     # stopping tables, so the samples are run with fortran_defaults.
     with open(outdir / "isotopia.out", "w", encoding="utf-8", newline="\n") as out:
@@ -71,7 +69,7 @@ def test_sample(case: str, tmp_path: Path):
 @pytest.mark.skipif(not _libs_available(), reason="isotopia.libs not found")
 @pytest.mark.parametrize("case", ["p-Mo100-Tc099m", "p-Ga000-Ge068"])
 def test_thickness_input_reproduces_eback_run(case: str, tmp_path: Path):
-    """Not in the Fortran: a target given as Ebeam and thickness must give the same Eback and
+    """Not in ISOTOPIA 2.23: a target given as Ebeam and thickness must give the same Eback and
     the same results as the run with Ebeam and Eback that printed that thickness (SRIM
     stopping, the port's default; the second case is a natural target)."""
     inp = SAMPLES / case / "org" / "isotopia.inp"
@@ -98,7 +96,7 @@ def test_thickness_input_reproduces_eback_run(case: str, tmp_path: Path):
 @pytest.mark.skipif(not _libs_available(), reason="isotopia.libs not found")
 @pytest.mark.parametrize("case", ["p-Mo100-Tc099m", "p-Ga000-Ge068"])
 def test_target_behind_a_layer_equals_bare_target_at_the_degraded_energy(case: str, tmp_path: Path):
-    """Not in the Fortran: a target behind a layer must give the same results as the bare
+    """Not in ISOTOPIA 2.23: a target behind a layer must give the same results as the bare
     target hit at the energy the beam has left after that layer. Layers behind the target
     must not change the target's results (the second case is a natural target)."""
     inp = SAMPLES / case / "org" / "isotopia.inp"
@@ -130,10 +128,10 @@ def test_target_behind_a_layer_equals_bare_target_at_the_degraded_energy(case: s
 @pytest.mark.skipif(not _libs_available(), reason="isotopia.libs not found")
 def test_natural_abundance_weighting(tmp_path: Path):
     """Natural Ga (60.1% Ga-69, 39.9% Ga-71): the merged inventory of every
-    nuclide must be the abundance-weighted sum of the per-isotope runs. The
-    Fortran violated this, before its equations.f90 fix, for nuclides made by
-    only one isotope, where the other isotope's run re-used the stale
-    inventory."""
+    nuclide must be the abundance-weighted sum of the per-isotope runs.
+    ISOTOPIA 2.23 violates this for nuclides made by only one isotope, where
+    the other isotope's run re-uses the stale inventory (fixed in
+    kinetics.equations)."""
     from isotopia_py.io import read_act
 
     _run("p-Ga000-Ge068", tmp_path)
@@ -170,8 +168,8 @@ def _atoms_per_second(st) -> dict:
 
 @pytest.mark.skipif(not _libs_available(), reason="isotopia.libs not found")
 def test_thin_target_between_tabulated_energies_keeps_its_products(tmp_path: Path):
-    """Not in the Fortran: the window 15.9 -> 15.2 MeV holds no tabulated energy of the
-    p + Mo-100 residual files (they step by 1 MeV here), so the Fortran rule drops the
+    """Not in ISOTOPIA 2.23: the window 15.9 -> 15.2 MeV holds no tabulated energy of the
+    p + Mo-100 residual files (they step by 1 MeV here), so ISOTOPIA 2.23's rule drops the
     products. Splitting a target in two must not change what is produced: the rates of the
     windows 16.2 -> 15.9 and 15.9 -> 15.2 add up to those of 16.2 -> 15.2."""
     if not (LIBS / "p" / "Mo100").is_dir():
@@ -182,14 +180,14 @@ def test_thin_target_between_tabulated_energies_keeps_its_products(tmp_path: Pat
     assert sorted(thin) == sorted(both) and len(both) > 20
     for key, rate in both.items():
         assert upper[key] + thin[key] == pytest.approx(rate, rel=1e-4), key
-    # the Fortran rule is kept for the comparison with the Fortran
+    # ISOTOPIA 2.23's rule is kept for the comparison with its sample outputs
     old = _mo100(tmp_path, "old", "Ebeam 15.9", "Eback 15.2", fortran_defaults=True)[0]
     assert len(_atoms_per_second(old)) < len(both)
 
 
 @pytest.mark.skipif(not _libs_available(), reason="isotopia.libs not found")
 def test_production_in_the_layers(tmp_path: Path):
-    """Not in the Fortran: each layer the beam reaches is run as a natural-element target at
+    """Not in ISOTOPIA 2.23: each layer the beam reaches is run as a natural-element target at
     the energies of the stack table; the folder of a layer holds the same results as running
     that layer on its own."""
     if not all((LIBS / "p" / n).is_dir() for n in ("Mo100", "Al027", "Cu063", "Cu065")):
@@ -198,7 +196,7 @@ def test_production_in_the_layers(tmp_path: Path):
     st, d = _mo100(tmp_path, "stack", "Ebeam 18.", "thickness 0.02", *beam, "layer 1 Al 0.0254",
                    "layer 2 target", "layer 3 Cu 0.3", "layer 4 Al 0.1")
     al, cu, unreached = sorted(st.layers, key=lambda layer: layer.number)
-    # natural Al has one isotope, so its files keep the isotope suffix (as in the Fortran)
+    # natural Al has one isotope, so its files keep the isotope suffix (as in ISOTOPIA 2.23)
     assert (d / "layer1_Al" / "Si027.act.027").is_file()
     assert (d / "layer3_Cu" / "Zn065.act").is_file()
     assert not (d / "layer4_Al").exists() and not unreached.reached

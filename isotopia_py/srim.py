@@ -1,10 +1,10 @@
-"""SRIM stopping tables for ISOTOPIA projectiles in the natural elements (new; not in the Fortran).
+"""SRIM stopping tables for ISOTOPIA projectiles in the natural elements (new in this port).
 
 The tables in ``srim_tables/<particle>/<particle>_in_<Symbol>.txt`` (e.g. ``srim_tables/p/p_in_Ni.txt``)
 are SRIM SR Module output for protons (``p``), deuterons (``d``), tritons (``t``), helium-3
 (``h``) and alphas (``a``) in the 84 elements that have a
 CIAAW standard atomic weight and in the radioactive elements up to U (all 92 from H to U),
-from 1 keV to 250 MeV, and in stainless steels 316, 316L and 316H (``load_alloy_table``,
+from 1 keV to 250 MeV, and in the alloys of ``srim_tables/alloys.csv`` (``load_alloy_table``,
 stopping per average atom). ``srim_tables/README.md`` gives how they were
 made, and ``srim_tables/index.csv`` lists the density and atomic mass each one was made with.
 
@@ -29,7 +29,7 @@ Assumptions and limits
 - Energies outside the table (below ~1 keV or above 250 MeV) raise ValueError; nothing is
   extrapolated.
 - Used by rates.setup_stopping: SRIM is the default stopping power of a charged-particle run
-  where a table exists (keyword 'stopping'). The Fortran's Bethe-Bloch formula stays available.
+  where a table exists (keyword 'stopping'). ISOTOPIA 2.23's Bethe-Bloch formula stays available.
 
 Reference: J. F. Ziegler, M. D. Ziegler and J. P. Biersack, "SRIM - The stopping and range of
 ions in matter (2010)", Nucl. Instrum. Methods B 268, 1818 (2010), doi:10.1016/j.nimb.2010.02.091.
@@ -51,7 +51,7 @@ TABLE_DIR = Path(__file__).with_name("srim_tables")
 PARTICLES = ("p", "d", "t", "h", "a")
 
 # Avogadro constant, mol^-1 (exact, SI 2019), in double precision. constants.AVOGADRO is the
-# Fortran's single-precision copy, kept there for digit-identical sample output.
+# single-precision copy ISOTOPIA 2.23 uses, kept there for digit-identical sample output.
 N_A = 6.02214076e23
 
 # SRIM energy units -> MeV

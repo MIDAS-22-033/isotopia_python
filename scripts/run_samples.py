@@ -2,16 +2,15 @@
 
     python scripts/run_samples.py                     # all samples vs samples/*/org
     python scripts/run_samples.py p-Mo100-Tc099m      # selected samples
-    python scripts/run_samples.py --ref runs/fortran  # vs another set of reference runs
+    python scripts/run_samples.py --ref runs/earlier  # vs another folder of results, one per case
     python scripts/run_samples.py --no-run            # only compare existing results
 
-Needs ISOTOPIA_DIR (the isotopia code directory, for files/ and samples/) and,
-unless isotopia.libs sits next to it, ISOTOPIA_LIBS.
+Needs files/, samples/ and the cross-section library isotopia.libs/, all inside this
+repository (inputdeck.data_directories).
 """
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
@@ -55,7 +54,7 @@ def main() -> int:
             t0 = time.time()
             with open(outdir / "isotopia.out", "w", encoding="utf-8", newline="\n") as out:
                 try:
-                    # The references were made with the Fortran's densities and Bethe-Bloch
+                    # The references were made with ISOTOPIA 2.23's densities and Bethe-Bloch
                     run(inp.read_text(encoding="utf-8").splitlines(), out=out, outdir=str(outdir),
                         fortran_defaults=True)
                 except IsotopiaError as exc:

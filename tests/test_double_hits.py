@@ -4,8 +4,8 @@
    and shorter-lived than a day: assumed not hit. Stable, a day or longer, or no
    decay data: reported as missing cross sections.
 2. Keyword and defaults: 'hits' is on by default, 'hits n' turns it off, and
-   fortran_defaults turns it off so the Fortran comparisons are unchanged.
-3. p + Mo-100 sample (needs isotopia/ and isotopia.libs/, else skipped): with hits,
+   fortran_defaults turns it off so the ISOTOPIA 2.23 comparisons are unchanged.
+3. p + Mo-100 sample (needs samples/ and isotopia.libs/ in this repository, else skipped): with hits,
    the run's own inventories carry products made only by second hits (Tc-98) and
    equal daughters.irradiate_with_hits; without hits they equal the port; the main
    output and missing_cross_sections.txt report the double hitting.
@@ -105,7 +105,7 @@ def test_mo100_run_uses_double_hitting(tmp_path):
     np.testing.assert_allclose(np.asarray(hits.Niso[TC98], dtype=float), tc98, rtol=1e-6)
 
     # Reported with the outputs
-    assert "Double hitting (not in the Fortran)" in hits.text
+    assert "Double hitting (not in ISOTOPIA 2.23)" in hits.text
     assert "Double hitting" not in single.text
     assert hits.hits_report and hits.hits_report["hit"] > 1
     report = (dirs["hits"] / MISSING_XS_FILE).read_text(encoding="utf-8")

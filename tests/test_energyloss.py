@@ -71,7 +71,7 @@ def test_reproduces_fortran_thickness_and_inverts_it():
     bethe = np.array([float(rates.stoppingpower(st, E)) for E in grid])
     r = RangeTable(grid, bethe)
     fortran_thickness = 2.097183e-02  # cm, 7 printed digits
-    # Differences: the Fortran's 100-point midpoint rule and single precision (about 1e-7 each)
+    # Differences: ISOTOPIA 2.23's 100-point midpoint rule and single precision (about 1e-7 each)
     assert float(r.thickness(16.0, 12.0)) == pytest.approx(fortran_thickness, rel=2e-6)
     assert float(r.exit_energy(16.0, fortran_thickness)) == pytest.approx(
         12.0, abs=1e-5

@@ -9,15 +9,20 @@ Au-197 to Au-198.
 The KBr input converts the reported 93 mg KBr capsule to 62.3 mg elemental
 bromine. The targets are treated as thin (`selfshield n`) because the report
 does not specify the active powder geometry needed to calculate attenuation.
-The final activity extracted by the runner includes the stated cooling time.
+The activity to compare is the last one in the product's `.act` file, which includes
+the stated cooling time.
 
-Run the suite with:
+Run a case with the Python port:
 
 ```bash
-ISOTOPIA_DIR=/Users/koning/isotopia \
-ISOTOPIA_BIN=/Users/koning/isotopia/bin/isotopia \
-./run_cases.bash
+mkdir -p runs/medical/n-Au197-Au198
+python -m isotopia_py samples/medical-reactor-2003/n-Au197-Au198/isotopia.inp -o runs/medical/n-Au197-Au198 --fortran-defaults
 ```
+
+Run this from the repository folder. `--fortran-defaults` uses the original ISOTOPIA
+settings (its density table and Bethe-Bloch stopping power, no double hitting); leave it
+out for the port's own defaults. The cases and the TECDOC values are listed in
+`cases.tsv`.
 
 ISOTOPIA uses its built-in HFR neutron spectrum, with `fluxtotal` set equal to
 the reported thermal-flux value. This is an approximation: the report supplies

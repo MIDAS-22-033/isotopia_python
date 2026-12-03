@@ -5,7 +5,7 @@
 2. Library reading and chains built from the JEFF-3.1.1 files in
    isotopia/files/decay (skipped when absent).
 3. The cooling phase of sample p-Mo100-Tc099m: nuclides with no feeding must
-   reproduce the Fortran; fed nuclides may only gain atoms (skipped when absent).
+   reproduce ISOTOPIA 2.23; fed nuclides may only gain atoms (skipped when absent).
 """
 from __future__ import annotations
 
@@ -229,7 +229,7 @@ def test_cooling_against_fortran_mo100_sample():
         R = np.array(act.column("isotope_inventory"))[eoi:]
         M = inv[k]
         ok = R > FLOOR
-        # Same decay constant as the Fortran (float32). decaydata.f90 sets lambda = 0
+        # Same decay constant as the port (float32). data.decaydata sets lambda = 0
         # for half-lives above 1e17 s; the matrix keeps the library value.
         lam_ref = act.metadata.get("Decay constant [s^-1]")
         if lam_ref is not None:
@@ -239,7 +239,7 @@ def test_cooling_against_fortran_mo100_sample():
             else:
                 assert lam == pytest.approx(lam_ref, rel=1e-6), k
         if k in fed:
-            # The Fortran misses isomeric transitions and beta-minus feeding in cooling,
+            # ISOTOPIA 2.23 misses isomeric transitions and beta-minus feeding in cooling,
             # so the full decay network can only add atoms here.
             assert np.all(M[ok] >= R[ok] * (1 - RTOL)), k
         else:

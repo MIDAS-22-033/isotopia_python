@@ -1,7 +1,7 @@
 """Make SRIM stopping tables for ISOTOPIA projectiles in the alloys of srim_tables/alloys.csv.
 
 Usage:  python scripts/srim/make_alloy_tables.py <particle> "<SRIM folder>/SR Module" <output folder> [alloy ...]
-        particle = p, d, t, h (helium-3) or a: ISOTOPIA's symbols (constants.f90 line 45)
+        particle = p, d, t, h (helium-3) or a: ISOTOPIA's symbols (isotopia_py.constants.PARSYM)
         alloy ...  optional alloy names from alloys.csv (default: all)
 
 Writes <output folder>/<particle>/<particle>_in_<alloy>.txt (e.g. p/p_in_SS316.txt) and the
@@ -12,10 +12,13 @@ Inputs, all from isotopia_py/srim_tables/:
   alloy_composition.csv  atom fraction and atomic mass (u) of each element; the atom fractions
                          are the PNNL-15870 weight fractions converted with the CIAAW atomic
                          weights of element_data.csv: x_i = (w_i/M_i) / sum_j (w_j/M_j)
-SRIM settings as for the element tables (make_tables.py): ion Z and mass from ISOTOPIA's parZ
-and parmass (constants.f90 lines 46 and 48), units eV/(1E15 atoms/cm2) (code 7), 1 keV to
+SRIM settings as for the element tables (make_tables.py): ion Z and mass from ISOTOPIA's PARZ
+and PARMASS (isotopia_py.constants), units eV/(1E15 atoms/cm2) (code 7), 1 keV to
 250 MeV. Compound correction 1 = none: SRIM adds the element stoppings by Bragg's rule, which
 is SRIM's own treatment of metal alloys (its compound corrections are for bonded compounds).
+
+An alloy SR Module gives no table for (for example one with more elements than SRIM accepts:
+TRIM takes up to 12 per layer) is reported at the end; the other alloys are still made.
 """
 import csv
 import os
@@ -25,7 +28,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-# ---- ISOTOPIA projectiles (constants.f90 lines 45-48): symbol -> (Z, mass in u) -------------
+# ---- ISOTOPIA projectiles (isotopia_py.constants PARSYM, PARZ, PARMASS): symbol -> (Z, mass in u)
 ION = {
     "p": (1, "1.00782495281"),
     "d": (1, "2.01410195518"),
@@ -53,6 +56,7 @@ ONLY = sys.argv[4:] or list(alloys)
 assert all(a in alloys for a in ONLY), "alloy not in alloys.csv"
 
 # ---- one SR Module run per alloy ------------------------------------------------------------
+failed = []
 for name in ONLY:
     a, parts = alloys[name], elements[name]
     gas = 1 if a["srim_phase"] == "gas" else 0
@@ -71,10 +75,16 @@ for name in ONLY:
     (SRDIR / "SR.IN").write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))   # SRIM wants CRLF
     (SRDIR / fname).unlink(missing_ok=True)
     cmd = [str(SRDIR / "SRModule.exe")] if os.name == "nt" else ["wine", "SRModule.exe"]  # Windows: native; Linux: Wine
-    subprocess.run(cmd, cwd=SRDIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=False)
+    try:
+        subprocess.run(cmd, cwd=SRDIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=False)
+    except subprocess.TimeoutExpired:
+        pass                                   # reported below as no output
     if not (SRDIR / fname).exists():
-        sys.exit(f"SR Module produced no output for {name}")
+        failed.append(f"{name} ({len(parts)} elements)")
+        continue
     shutil.move(SRDIR / fname, OUT / par / fname)
     shutil.copy(SRDIR / "SR.IN", OUT / par / "inputs" / f"{par}_in_{name}.SR.IN")
 
-print(f"{len(ONLY)} {par} alloy tables written to {OUT / par}")
+print(f"{len(ONLY) - len(failed)} {par} alloy tables written to {OUT / par}")
+if failed:
+    sys.exit(f"SR Module produced no table for: {', '.join(failed)}")

@@ -47,7 +47,7 @@ def _leff(st):
     "model,rtol",
     [
         ("srim", 1e-6),  # exact path lengths; single precision limits it
-        ("bethe", 1e-5),  # the Fortran's 100-point midpoint rule limits it
+        ("bethe", 1e-5),  # ISOTOPIA 2.23's 100-point midpoint rule limits it
     ],
 )
 def test_thickness_input_agrees_with_eback_input(model, rtol):
@@ -77,7 +77,7 @@ def test_thickness_round_trip_for_other_targets(particle, element, mass):
 def test_srim_target_thickness_matches_energyloss_module():
     """The run and energyloss.RangeTable give the same thickness for the same inputs."""
     st = _setup(*MO100, "Eback 12.")
-    # atoms per cm3 use the mass number of the isotope, as the Fortran does
+    # atoms per cm3 use the mass number of the isotope, as ISOTOPIA 2.23 does
     assert float(st.molar_mass()) == 100.0
     independent = RangeTable.from_srim(
         srim.load_table("p", 42), rho=float(RHOTABLE[42 - 1]), mass=100.0

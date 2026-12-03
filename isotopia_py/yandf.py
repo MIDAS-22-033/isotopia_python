@@ -1,7 +1,7 @@
-"""YANDF output blocks (write_block.f90).
+"""YANDF output blocks (the header format of manual Sec. 5.3 and 7.1).
 
 Each function writes '#'-prefixed key/value lines to an open text file, with
-the same indentation and number formats as the Fortran.
+the same indentation and number formats as ISOTOPIA 2.23.
 """
 from __future__ import annotations
 
