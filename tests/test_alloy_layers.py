@@ -97,6 +97,15 @@ def test_stack_table_names_the_alloy():
     assert [(r[0], r[1]) for r in rows] == [("1", "SS316"), ("2", "Mo100")]
 
 
+def test_layer_figure_names_the_alloy(tmp_path):
+    pytest.importorskip("matplotlib")
+    from isotopia_py import plots
+    st = _setup(*MO100, "Ebeam 18.", "layer 1 SS316 0.0254", "layer 2 target", "thickness 0.02")
+    stack = plots.plot_layers(st, str(tmp_path / "layers.png"))
+    assert [s["name"] for s in stack] == ["SS316", "Mo-100"]
+    assert (tmp_path / "layers.png").is_file()
+
+
 def test_unknown_alloy_is_an_error():
     with pytest.raises(IsotopiaError, match="layer 1: wrong element or alloy"):
         _setup(*MO100, "Ebeam 18.", "layer 1 SS999 0.01", "layer 2 target")

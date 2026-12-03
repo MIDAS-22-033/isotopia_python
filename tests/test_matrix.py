@@ -3,7 +3,7 @@
 1. Synthetic chains (made-up decay constants, no library) against closed-form
    Bateman solutions (manual Appendix A, Eqs. A.11-A.19 with R = 0).
 2. Library reading and chains built from the JEFF-3.1.1 files in
-   isotopia/files/decay (skipped when absent).
+   files/decay in this repository (skipped when absent).
 3. The cooling phase of sample p-Mo100-Tc099m: nuclides with no feeding must
    reproduce ISOTOPIA 2.23; fed nuclides may only gain atoms (skipped when absent).
 """

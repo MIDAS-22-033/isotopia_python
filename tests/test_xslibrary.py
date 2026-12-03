@@ -133,6 +133,44 @@ def test_user_copy_first_default_otherwise(tmp_path):
     assert xslibrary.names(st, f"{default}/p") == {"a", "b"}
 
 
+def _residual_state(default: Path, user: Path | None) -> State:
+    """p + Mo-100 state scanning Z 44..42, A 101..99, with the user library on or off."""
+    st = State(out=io.StringIO())
+    st.k0, st.nuclide, st.libname = 2, "Mo100", "iaea.2026"
+    st.Zcomp, st.Acomp, st.Zdepth, st.Adepth = 43, 101, 1, 2
+    st.crosspath = default.as_posix() + "/"
+    st.xspath = st.crosspath + "p/Mo100/iaea.2026/tables/"
+    st.userpath = user.as_posix() + "/" if user else ""
+    return st
+
+
+def _residual_files(folder: Path, names):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / f"p-Mo100-rp{name}.iaea.2026").write_text("")
+
+
+def test_missing_cross_section_warning_looks_in_both_libraries(tmp_path):
+    """data.missing_xs warns about an incomplete library. With crosspath y a residual
+    directory or file in user.libs/ counts as present, as it does for the run itself."""
+    from isotopia_py.data import missing_xs
+    default, user = tmp_path / "default", tmp_path / "user"
+    rel = "p/Mo100/iaea.2026/tables/residual"
+    _residual_files(user / rel, ["043099", "043099g", "043099m"])
+    # the default library has no residual directory; the user library has a full Tc-99 set
+    assert missing_xs(_residual_state(default, user)) == []
+    found = missing_xs(_residual_state(default, None))
+    assert found and found[0].startswith("all residual products: directory not found: ")
+    # an isomer set split over the two libraries is complete; the default half alone is not
+    _residual_files(default / rel, ["043099", "043099g"])
+    _residual_files(user / rel, [])
+    (user / rel / "p-Mo100-rp043099.iaea.2026").unlink()
+    (user / rel / "p-Mo100-rp043099g.iaea.2026").unlink()
+    assert missing_xs(_residual_state(default, user)) == []
+    found = missing_xs(_residual_state(default, None))
+    assert len(found) == 1 and found[0].startswith("Tc-99m: ")
+
+
 # ---------------------------------------------------------------- whole runs
 
 def test_user_tables_replace_and_add_to_the_default(libraries, tmp_path):

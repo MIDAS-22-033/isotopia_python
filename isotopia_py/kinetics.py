@@ -14,6 +14,7 @@ Bateman solution.
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -38,6 +39,21 @@ def equations(st: State) -> None:
             _equations_hits(st)
 
 
+@functools.lru_cache(maxsize=None)
+def _decay_library(decay_dir: str):
+    from .decaylib import DecayLibrary
+    return DecayLibrary(decay_dir)
+
+
+def run_decay_library(st: State):
+    """Decay library of this run's data directory (``st.decaypath``), one per directory.
+
+    The run's own files/decay (``files/decay/`` in this repository, as set by
+    inputdeck.checkfiles), read once per directory and shared by every run.
+    """
+    return _decay_library(st.decaypath or st.path + "files/decay/")
+
+
 def _equations_hits(st: State) -> None:
     """Not in ISOTOPIA 2.23: inventories with double hitting (daughters.irradiate_with_hits).
 
@@ -56,7 +72,7 @@ def _equations_hits(st: State) -> None:
     report: dict = {}
     try:
         inv = irradiate_with_hits(st, port_window(st), times=[float(t) for t in st.Tgrid],
-                                  on_missing="warn", report=report)
+                                  library=run_decay_library(st), on_missing="warn", report=report)
     except RateGridError as exc:
         st.hits_report = {"error": str(exc)}
         return

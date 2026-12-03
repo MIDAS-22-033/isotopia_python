@@ -114,7 +114,7 @@ def layer_production(st: State, lines: list[str]) -> None:
     folder ``layer<n>_<material>`` inside the output directory (for an alloy, one subfolder
     per element), and a summary at the end of the main output (output.layer_production_out).
     A layer or element whose data are missing (no abundance file or no cross-section library
-    for its isotopes) gets a warning instead of results.
+    for its isotopes) gets a warning instead of results, and the run goes on.
 
     Parameters
     ----------

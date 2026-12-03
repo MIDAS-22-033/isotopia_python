@@ -22,6 +22,17 @@ class IsotopiaError(RuntimeError):
     """A fatal input or data error; ISOTOPIA 2.23 prints a message and stops."""
 
 
+class MissingCrossSectionError(IsotopiaError):
+    """The target has no cross-section library: the run stops, as in ISOTOPIA 2.23.
+
+    Raised only for the target (and each isotope of a natural target), since nothing can
+    be calculated without it. Every other missing cross section is a warning and the run
+    goes on: residual products and xsfile files (data.missing_xs), layers
+    (run.layer_production), and nuclides hit only by double hitting
+    (daughters.classify_no_data).
+    """
+
+
 class TimeArrays(dict):
     """Per-nuclide time series, zero until first written (single precision, as in ISOTOPIA 2.23)."""
 
@@ -201,6 +212,7 @@ class State:
     # before the default library, and the tables taken from it (xslibrary.py)
     userpath: str = ""
     user_tables: dict = field(default_factory=dict)
+    missing_xs: list = field(default_factory=list)   # warnings from data.missing_xs
 
     # Reaction rates
     Leff: np.float32 = S(0)

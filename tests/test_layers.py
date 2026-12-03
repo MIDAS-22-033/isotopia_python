@@ -16,7 +16,7 @@ from isotopia_py.constants import RHOTABLE
 from isotopia_py.energyloss import RangeTable
 from isotopia_py.inputdeck import checkvalue, read_keywords, readinput
 from isotopia_py.run import reacinitial
-from isotopia_py.state import IsotopiaError, State
+from isotopia_py.state import IsotopiaError, MissingCrossSectionError, State
 
 run_module = importlib.import_module("isotopia_py.run")  # the module, not the function
 MO100 = ("projectile p", "element Mo", "mass 100")
@@ -260,11 +260,11 @@ def test_each_reached_layer_is_run_as_a_natural_target(monkeypatch, tmp_path):
     st.outdir, st.out = str(tmp_path), io.StringIO()
     decks = []
 
-    def missing_library(deck, out=None, outdir="."):
+    def missing_abundance(deck, out=None, outdir="."):
         decks.append((deck, outdir))
-        raise IsotopiaError(" ISOTOPIA-error: Cross section file does not exist: x")
+        raise IsotopiaError(" ISOTOPIA-error: Abundance file does not exist: x")
 
-    monkeypatch.setattr(run_module, "run", missing_library)
+    monkeypatch.setattr(run_module, "run", missing_abundance)
     run_module.layer_production(st, lines)
     al, cu, _ = sorted(st.layers, key=lambda layer: layer.number)
     # one run per layer the beam reaches, in its own folder, with the beam lines kept
@@ -284,11 +284,26 @@ def test_each_reached_layer_is_run_as_a_natural_target(monkeypatch, tmp_path):
     ]
     # the beam stops in the Cu layer, so that run is given the thickness
     assert f"Ebeam {cu.E_in!r}" in decks[1][0] and "thickness 0.3" in decks[1][0]
-    # missing data are a warning in the main output, not an error
+    # other missing data (here the abundances) are a warning in the main output, not an error
+    text = st.out.getvalue()
+    assert "ISOTOPIA-warning: no production calculated for layer 1 (Al):" in text
+    assert "Abundance file does not exist: x" in text
+    assert "Layer 4 (Al): not reached by the beam, no production" in text
+
+
+def test_layer_without_cross_sections_is_a_warning(monkeypatch, tmp_path):
+    st = _setup(*MO100, "Ebeam 18.", "Ibeam 0.15", "thickness 0.02",
+                "layer 1 Al 0.0254", "layer 2 target")
+    st.outdir, st.out = str(tmp_path), io.StringIO()
+
+    def missing_library(deck, out=None, outdir="."):
+        raise MissingCrossSectionError(" ISOTOPIA-error: Cross section file does not exist: x")
+
+    monkeypatch.setattr(run_module, "run", missing_library)
+    run_module.layer_production(st, [*MO100, "Ebeam 18."])   # does not raise
     text = st.out.getvalue()
     assert "ISOTOPIA-warning: no production calculated for layer 1 (Al):" in text
     assert "Cross section file does not exist: x" in text
-    assert "Layer 4 (Al): not reached by the beam, no production" in text
 
 
 def test_target_abundance_file_does_not_reach_the_layers(monkeypatch, tmp_path):
