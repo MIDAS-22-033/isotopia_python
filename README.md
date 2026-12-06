@@ -152,7 +152,18 @@ Residual products the library simply does not list are not made, as in ISOTOPIA 
 
 ### Figures
 
-`scripts/plot_route.py` runs an input file and draws its figures (`isotopia_py/plots.py`):
+Add a line `plot <nuclide>` to the input (the desired isotope, e.g. `plot Cu64` or
+`plot Tc99m`) and the command line draws its figures (`isotopia_py/plots.py`) into the
+output directory, next to the `.act` files, after the run (item 16 below):
+
+```bash
+mkdir -p results
+python -m isotopia_py inputs/cu64_optimal.inp -o results --plot Cu64 > results/isotopia.out
+```
+
+`--plot <nuclide>` does the same without editing the input (and overrides its `plot` line).
+`scripts/plot_route.py` runs an input file and draws the same figures, with `--tmax` to set
+the length of the mass scan:
 
 ```bash
 python scripts/plot_route.py inputs/cu64_optimal.inp Cu64 --out runs/plots/cu64_optimal
@@ -562,3 +573,20 @@ Later changes that are not in ISOTOPIA 2.23:
      `_setup_in_alloy`), `run.py` (`layer_production`, `_layer_run`, `run(medium=...)`),
      `output.py` (`layer_production_out`, `_summed_products`, stack table). New:
      `tests/test_alloy_layers.py`.
+16. **Figures from the input: the `plot` keyword** (new):
+   - **Input**: `plot <nuclide>`, the desired isotope, in any case: `Cu64`, `Tc99m` or
+     `Tc99_m1` (first isomer), `Sb120m2` or `Sb120n` (second). `python -m isotopia_py` then
+     writes every figure of *Figures* above, and `figures_summary.txt`, into the output
+     directory (`-o`) after the run; `--plot <nuclide>` on the command line does the same and
+     overrides the input's line. `isotopia_py.run` itself draws nothing.
+   - **Terminal**: the summary still goes to standard output; progress and where the figures
+     are go to standard error, so they show in the terminal when the summary is redirected.
+   - **Checks before the run**: a name that cannot be read and a natural target (`mass 0`;
+     the figures need one isotope) stop it with an `ISOTOPIA-error`. After the run, a nuclide
+     the run does not make gives an error (exit status 1) and no figures; the run's own output
+     is complete.
+   - **Layers**: the figures are of the target; layer runs do not get the keyword.
+   - **Changed modules**: `inputdeck.py` (keyword, `parse_nuclide`, checks, echo), `state.py`
+     (`State.plot`), `run.py` (`_TARGET_KEYWORDS`), `plots.py` (`make_figures`, `FIGURES`,
+     moved from `scripts/plot_route.py`, which now calls it), `__main__.py` (`--plot`). New:
+     `tests/test_plot_keyword.py`.

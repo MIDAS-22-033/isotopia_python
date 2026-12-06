@@ -865,3 +865,68 @@ def animate_decay_tree(st, di: Nuclide, path: str, times=None, net: Network | No
                    duration=int(seconds_per_frame * 1000))
     tree["times"], tree["atoms"], tree["grams"] = times, all_atoms, (curve_t, grams)
     return tree
+
+
+# ----------------------------------------------------------------------------
+# All figures of a run
+# ----------------------------------------------------------------------------
+
+FIGURES = ("mass_vs_irradiation_time.png", "activity.png", "layers.png", "decay_tree.png",
+           "decay_tree_scaled.png", "decay_tree.gif", "figures_summary.txt")
+
+
+def make_figures(st, di: Nuclide, outdir: str, t_max: float | None = None) -> str:
+    """Write every figure of the run for the desired isotope ``di`` into ``outdir``.
+
+    The files are those of ``FIGURES``; ``figures_summary.txt`` holds the numbers behind
+    them, and its text is returned. ``t_max`` [s] is the longest irradiation of the mass
+    scan (default: 10 DI half-lives). Used by ``python -m isotopia_py`` (input keyword
+    ``plot``) and ``scripts/plot_route.py``. Raises ValueError for a natural target.
+    """
+    os.makedirs(outdir, exist_ok=True)
+
+    def path(name):
+        return os.path.join(outdir, name)
+
+    net = network(st)
+    end = inventory(net, [float(st.Tir)])
+    if not float(end[di][0]) > 0:          # zeros for a nuclide not in the network
+        raise ValueError(f"{_name(di)} is not made in this run (no atoms at end of irradiation)")
+    mass = plot_mass_vs_irradiation_time(st, di, path("mass_vs_irradiation_time.png"),
+                                         t_max=t_max, net=net)
+    act = plot_activity(st, di, path("activity.png"), net=net)
+    stack = plot_layers(st, path("layers.png"))
+    tree = plot_decay_tree(st, di, path("decay_tree.png"), net=net)
+    plot_decay_tree(st, di, path("decay_tree_scaled.png"), net=net, at_time=float(st.Tir))
+    animate_decay_tree(st, di, path("decay_tree.gif"), net=net)
+
+    d = _duration
+    lines = [f"Figures for {_route(st, di)}  ({'double hitting' if st.flaghits else 'single hit'})",
+             "",
+             f"Optimal irradiation time: {mass['verdict']}",
+             f"  DI half-life {d(mass['half_life']) if mass['half_life'] is not None else 'unknown'}; "
+             f"largest mass in the scan {mass['m_peak']:.4e} g; scan up to {d(mass['times'][-1])}",
+             f"  at the run's Tirrad ({d(mass['t_run'])}): {mass['m_run']:.4e} g",
+             "",
+             f"Activity at end of irradiation: total {act['eoi_total_Bq']:.4e} Bq, "
+             f"{_name(di)} {act['eoi_di_Bq']:.4e} Bq",
+             "  largest other contributors: " + ", ".join(_name(n) for n in act["top"]),
+             "",
+             "Stack along the beam:"]
+    for s in stack:
+        what = "TARGET " if s["target"] else f"layer {s['number']} "
+        energies = ("not reached" if not s["reached"] else
+                    f"{s['E_in']:.4g} MeV in, beam stops at {s['reach']:.4g} cm" if s["E_out"] == 0
+                    else f"{s['E_in']:.4g} -> {s['E_out']:.4g} MeV")
+        lines.append(f"  {what}{s['name']:8s} {s['cm']:.4g} cm   {energies}")
+    lines += ["", "Decay tree edges (from -> to: kind, value):"]
+    for a, b, kind, value, text in sorted(tree["edges"], key=lambda e: (tree["depth"][e[0]], e[0], e[1])):
+        val = f"{value:.3e} /s" if kind == "beam" else f"{value * 100:.4g} %"
+        lines.append(f"  {_name(a):9s} -> {_name(b):9s} {kind:5s} {text:10s} {val}")
+    hot = sorted(((n, s) for n, s in tree["hazard"].items() if _hot(s)), key=lambda x: -x[1])
+    lines += ["", "Radiological hazard High or above on the tree (score per decay, 0-10):"]
+    lines += [f"  {_name(n):9s} {s:.2f}  {_hot(s)[0]}" for n, s in hot] or ["  none"]
+    summary = "\n".join(lines) + "\n"
+    with open(path("figures_summary.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(summary)
+    return summary

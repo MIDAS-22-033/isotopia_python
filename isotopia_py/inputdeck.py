@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 from pathlib import Path
 
 from . import data, srim, xslibrary
@@ -184,6 +185,7 @@ def read_keywords(st: State) -> None:
     st.flagselfshield = True
     st.xsfile = {}
     st.userpath = ""            # not in ISOTOPIA 2.23: user cross-section folder (crosspath)
+    st.plot = ""                # not in ISOTOPIA 2.23: desired isotope for the figures (plot)
     st.source = "ISOTOPIA"
     st.oformat = "YANDF-0.4"
 
@@ -328,8 +330,37 @@ def read_keywords(st: State) -> None:
                 st.user = line[line.find("user") + 5:LINELEN].strip()
             elif key == "format":
                 st.oformat = line[line.find("format") + 7:LINELEN].strip()
+            elif key == "plot":
+                # Not in ISOTOPIA 2.23: plot <nuclide>, e.g. plot Cu64 or plot Tc99m. The
+                # command line (python -m isotopia_py) draws the figures of isotopia_py.plots
+                # for that desired isotope into the output directory after the run.
+                try:
+                    parse_nuclide(val)
+                except ValueError as exc:
+                    raise _read_error(line, str(exc)) from None
+                st.plot = val.strip()
         except ReadError as exc:
             raise _read_error(line, str(exc)) from None
+
+
+_NUCLIDE = re.compile(r"^([a-z]{1,2})(\d{1,3})(?:_?(g|m|m1|n|m2))?$")
+
+
+def parse_nuclide(name: str) -> tuple[int, int, int]:
+    """(Z, A, isomer) of a nuclide name, any case: Cu64, Tc99m, Tc99_m1, Ag110m, Sb120m2.
+
+    No suffix or 'g' is the ground state; 'm' or 'm1' the first isomer, 'n' or 'm2' the
+    second. Raises ValueError for a name that cannot be read.
+    """
+    m = _NUCLIDE.match(name.strip().lower())
+    if not m:
+        raise ValueError(f"cannot read nuclide '{name.strip()}' (examples: Cu64, Tc99m, Tc99_m1)")
+    symbol, mass, state = m.groups()
+    symbol = symbol[:1].upper() + symbol[1:].ljust(1)
+    z = next((iz for iz in range(1, NUMZ + 1) if nuc(iz) == symbol), 0)
+    if not z:
+        raise ValueError(f"unknown element '{symbol.strip()}' in nuclide '{name.strip()}'")
+    return z, int(mass), {None: 0, "g": 0, "m": 1, "m1": 1, "n": 2, "m2": 2}[state]
 
 
 # ----------------------------------------------------------------------------
@@ -339,7 +370,7 @@ def read_keywords(st: State) -> None:
 _KEYWORDS = {
     "", "abundance", "adepth", "area", "crosspath", "currentunit", "decay", "eback", "ebeam",
     "element", "fgamma", "fluxtotal", "format", "hits", "ibeam", "mass", "massunit", "outcross",
-    "layer", "projectile", "radiounit", "rho", "selfshield", "source", "stopping", "targetmass",
+    "layer", "plot", "projectile", "radiounit", "rho", "selfshield", "source", "stopping", "targetmass",
     "thickness",
     "timeunit", "tirrad", "tcool", "user", "xsfile", "yieldunit", "zaoutput", "zdepth",
 }
@@ -381,6 +412,8 @@ def checkvalue(st: State) -> None:
     if st.Atarget == -1:
         stop("target mass must be given")
     if st.Atarget == 0:
+        if st.plot:     # the figures need the State of one isotope (plots.network)
+            stop("plot needs a single-isotope target (mass > 0), not a natural element")
         st.flagnatural = True
         if st.iso == 1:
             data.abundance(st)
@@ -636,6 +669,11 @@ def inputout(st: State) -> None:
     if not st.fortran_defaults:     # not in ISOTOPIA 2.23
         w(" hits                " + yesno(st.flaghits)
           + "     flaghits     flag to hit reaction products with the beam (double hitting)")
+    if st.plot:                     # not in ISOTOPIA 2.23
+        w(" #")
+        w(" # Figures")
+        w(" #")
+        w(" plot      " + st.plot.rjust(11) + "     plot         desired isotope for the figures")
     w()
 
 

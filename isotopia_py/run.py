@@ -84,8 +84,9 @@ def natural(st: State) -> None:
 # Keywords that describe the target itself; a layer's production run replaces them.
 # 'abundance' is the target's isotopic mix (a file used with 'mass 0'): a layer is always its
 # natural element, from files/abundance, so the target's file must not reach the layer runs.
+# 'plot' names the target's desired isotope: the figures are of the target run only.
 _TARGET_KEYWORDS = ("element", "mass", "ebeam", "eback", "thickness", "rho", "targetmass",
-                    "stopping", "layer", "xsfile", "abundance")
+                    "stopping", "layer", "xsfile", "abundance", "plot")
 
 
 def layer_production(st: State, lines: list[str]) -> None:
