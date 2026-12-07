@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from isotopia_py.compare import compare_dirs, summarize
@@ -86,8 +87,12 @@ def test_thickness_input_reproduces_eback_run(case: str, tmp_path: Path):
         with open(d / "isotopia.out", "w", encoding="utf-8", newline="\n") as out:
             states[name] = run(lines, out=out, outdir=str(d))
     assert float(states["thickness"].Eback) == pytest.approx(float(states["eback"].Eback), rel=1e-6)
-    # isotopia.out echoes the input, which differs by design; every result file must agree
-    results = compare_dirs(dirs["thickness"], dirs["eback"])
+    # isotopia.out echoes the input, which differs by design; every result file must agree.
+    # The solved Eback may be one float32 step from the input Eback (an enriched target's
+    # density rho_nat A / M_nat makes the inverse solve inexact), which every result follows
+    # at the 1e-6 level; float32 subnormals (below its smallest normal number, e.g. a nuclide
+    # with no production cross section fed by decay alone) keep too few bits to compare.
+    results = compare_dirs(dirs["thickness"], dirs["eback"], tiny=float(np.finfo(np.float32).tiny))
     bad = [f"{r.name}: {r.status} {r.worst}" for r in results
            if r.status != "ok" and r.name != "isotopia.out"]
     assert len(results) > 10 and not bad, "\n".join(bad)
