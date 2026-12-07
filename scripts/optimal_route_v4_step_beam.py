@@ -10,6 +10,9 @@ are handled the same way, because the masses come from ISOTOPIA's atom counts.
     python scripts/optimal_route_v4_step_beam.py Tc99_m1 --projectile p --de 1 --thickness 0.05
     python scripts/optimal_route_v4_step_beam.py Cu64 -p p d --de 0.5 --exclude blacklist.txt --jobs 4
 
+The same search from an input file (README, Running): `python -m isotopia_py search.inp`, with
+`want Cu64` and no element or mass in the file (isotopia_py/searchinput.py builds these options).
+
 Outputs (in --out, default runs/optimal_route/<DI>):
     scan.csv     one row per run (route, Ebeam, Eback, masses, status)
     summary.txt  assumptions, best route per target, overall best, warnings

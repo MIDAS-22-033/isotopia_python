@@ -220,6 +220,12 @@ def read_keywords(st: State) -> None:
             elif key == "adepth":
                 st.Adepth = read_int(val, st.Adepth)
             elif key == "ebeam":
+                if word[3].strip() and word[3][:1] != "#":
+                    # Not in ISOTOPIA 2.23 (which ignored the extra words): a range is for a
+                    # search (isotopia_py.searchinput), which has no element or mass
+                    raise _read_error(line, "a run takes one beam energy, e.g. Ebeam 16; a range"
+                                            " (Ebeam 5 30 step 1) is for a search for the best"
+                                            " target, which leaves out element and mass")
                 st.Ebeam = real(val, st.Ebeam)
             elif key == "ibeam":
                 st.Ibeam_input = real(val, st.Ibeam_input)
@@ -330,10 +336,12 @@ def read_keywords(st: State) -> None:
                 st.user = line[line.find("user") + 5:LINELEN].strip()
             elif key == "format":
                 st.oformat = line[line.find("format") + 7:LINELEN].strip()
-            elif key == "plot":
-                # Not in ISOTOPIA 2.23: plot <nuclide>, e.g. plot Cu64 or plot Tc99m. The
-                # command line (python -m isotopia_py) draws the figures of isotopia_py.plots
-                # for that desired isotope into the output directory after the run.
+            elif key in ("want", "plot"):
+                # Not in ISOTOPIA 2.23: want <nuclide>, e.g. want Cu64 or want Tc99m ('plot' is
+                # its older name). The command line (python -m isotopia_py) draws the figures
+                # of isotopia_py.plots for that desired isotope into the output directory after
+                # the run. Without element and mass the same line asks for a search for the
+                # best target instead (isotopia_py.searchinput), which run() does not do.
                 try:
                     parse_nuclide(val)
                 except ValueError as exc:
@@ -372,8 +380,12 @@ _KEYWORDS = {
     "element", "fgamma", "fluxtotal", "format", "hits", "ibeam", "mass", "massunit", "outcross",
     "layer", "plot", "projectile", "radiounit", "rho", "selfshield", "source", "stopping", "targetmass",
     "thickness",
-    "timeunit", "tirrad", "tcool", "user", "xsfile", "yieldunit", "zaoutput", "zdepth",
+    "timeunit", "tirrad", "tcool", "user", "want", "xsfile", "yieldunit", "zaoutput", "zdepth",
 }
+
+# Not in ISOTOPIA 2.23: keywords of a search for the best target (isotopia_py.searchinput). In a
+# run they are a mistake, with an explanation rather than "Wrong keyword".
+_SEARCH_ONLY = ("rank", "exclude", "radioactive", "rarity", "steps", "seed", "jobs")
 
 
 def checkkeyword(st: State) -> None:
@@ -381,6 +393,11 @@ def checkkeyword(st: State) -> None:
         key = getkeywords(line)[1]
         if key[:1] == "#":
             continue
+        if key in _SEARCH_ONLY:
+            raise IsotopiaError(
+                f" ISOTOPIA-error: '{key}' is for a search for the best target, but this input"
+                " names a target (element, mass). Leave out element and mass to search, or"
+                f" remove the {key} line to run this target.")
         if key not in _KEYWORDS:
             raise IsotopiaError(f"\n ISOTOPIA-error: Wrong keyword: {a(key, 20)}")
 
@@ -401,7 +418,9 @@ def checkvalue(st: State) -> None:
     if st.userpath and not os.path.isdir(st.userpath):
         stop(f"crosspath y: the folder user.libs is missing from this repository: {st.userpath}")
     if st.Ztarget == 0 and st.Starget == "  ":
-        stop("element must be given")
+        stop("element must be given. To run a target, give element and mass; to search for"
+             " the best target for an isotope, give want <isotope> (e.g. want Tc99m) and"
+             " leave out element and mass")
     if st.Ztarget == 0:
         for iz in range(1, NUMZ + 1):
             if nuc(iz) == st.Starget:
@@ -413,7 +432,7 @@ def checkvalue(st: State) -> None:
         stop("target mass must be given")
     if st.Atarget == 0:
         if st.plot:     # the figures need the State of one isotope (plots.network)
-            stop("plot needs a single-isotope target (mass > 0), not a natural element")
+            stop("want (plot) needs a single-isotope target (mass > 0), not a natural element")
         st.flagnatural = True
         if st.iso == 1:
             data.abundance(st)
@@ -673,7 +692,7 @@ def inputout(st: State) -> None:
         w(" #")
         w(" # Figures")
         w(" #")
-        w(" plot      " + st.plot.rjust(11) + "     plot         desired isotope for the figures")
+        w(" want      " + st.plot.rjust(11) + "     plot         desired isotope for the figures")
     w()
 
 
