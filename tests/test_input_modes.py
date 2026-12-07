@@ -47,6 +47,8 @@ SEARCH = ["# best way to make Tc-99m", "want Tc99m", "projectile p d", "Ebeam 8 
     (["want Tc99m", "projectile p", "mass 100"], False),
     (["projectile p", "Ebeam 16"], False),                       # nothing wanted: a run
     (["# want Tc99m", "projectile p"], False),                   # a comment is not a line
+    (["want none", "projectile p"], False),                      # 'want none' wants no isotope
+    (["want Tc99m", "want none", "projectile p"], True),
 ])
 def test_which_question(lines, expected):
     assert is_search(lines) is expected
@@ -177,3 +179,27 @@ def test_search_runs_the_script(monkeypatch):
     cmd = calls[0]
     assert cmd[:2] == [sys.executable, str(search_mod.SCRIPT)]
     assert cmd[2:5] == ["Cu64_g", "--projectile", "p"] and cmd[-2:] == ["--out", "out"]
+
+
+def test_want_none_in_a_search_skips_the_route_figures():
+    argv = search_arguments(["want Tc99m", "projectile p", "want none"])
+    assert argv[0] == "Tc99_m1" and "--no-plot" in argv
+    assert opt.parse_args(argv).no_plot
+
+
+def test_cli_no_plot_reaches_the_search(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "search", lambda lines, outdir=None, base=None: seen.setdefault("lines", lines) and 0)
+    deck = tmp_path / "search.inp"
+    deck.write_text("want Cu64\nprojectile p\n", encoding="utf-8")
+    assert cli.main([str(deck), "--no-plot"]) == 0
+    assert "--no-plot" in search_arguments(seen["lines"])
+
+
+def test_cli_want_option_keeps_want_none(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "search", lambda lines, outdir=None, base=None: seen.setdefault("lines", lines) and 0)
+    deck = tmp_path / "search.inp"
+    deck.write_text("want Cu64\nwant none\nprojectile p\n", encoding="utf-8")
+    assert cli.main([str(deck), "--want", "Cu67"]) == 0
+    assert [ln for ln in seen["lines"] if ln.startswith("want")] == ["want none", "want Cu67"]

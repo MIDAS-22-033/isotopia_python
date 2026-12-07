@@ -1305,6 +1305,8 @@ def parse_args(argv=None):
                     help="read cross sections from user.libs/ first, the default library for the rest")
     ap.add_argument("--jobs", type=int, default=1, help="parallel worker processes (default 1)")
     ap.add_argument("--out", default=None, help="output directory (default runs/optimal_route/<DI>)")
+    ap.add_argument("--no-plot", action="store_true",
+                    help="draw no figures of the ranked routes (plots/ is not written)")
     args = ap.parse_args(argv)
     if not 0 < args.emin < args.emax <= 200.0:
         ap.error("need 0 < emin < emax <= 200 MeV (library upper limit)")
@@ -1390,7 +1392,8 @@ def main(argv=None) -> int:
 
     outdir = Path(args.out) if args.out else ROOT / "runs" / "optimal_route" / di_name
     print(write_outputs(outdir, di_name, rows, warnings, args))
-    print(write_route_figures(outdir, di_name, rows, specs, args))
+    if not args.no_plot:
+        print(write_route_figures(outdir, di_name, rows, specs, args))
     print(f"results in {outdir}", file=sys.stderr)
     return 0
 

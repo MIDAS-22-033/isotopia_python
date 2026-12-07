@@ -22,7 +22,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .inputdeck import parse_nuclide
+from .inputdeck import NO_PLOT, parse_nuclide
 from .run import run
 from .searchinput import is_search, search
 from .state import IsotopiaError
@@ -39,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="the isotope you want, e.g. Cu64 or Tc99m (as the input line "
                              "'want NUCLIDE'; overrides it). A run draws its figures for it; an "
                              "input without element and mass searches for the best way to make it")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="make no figures (as the input line 'want none'; overrides it). "
+                             "A search then draws no figures of its ranked routes")
     parser.add_argument("--fortran-defaults", action="store_true",
                         help="use ISOTOPIA 2.23's defaults (its density table, Bethe-Bloch "
                              "stopping power, single hits, no extra output) to reproduce its results")
@@ -48,9 +51,12 @@ def main(argv: list[str] | None = None) -> int:
             lines = fh.read().splitlines()
     else:
         lines = sys.stdin.read().splitlines()
-    if args.want:
-        lines = [ln for ln in lines if ln.lower().split()[:1] not in (["want"], ["plot"])]
+    if args.want:            # replaces the file's isotope, keeps a 'want none'
+        lines = [ln for ln in lines if ln.lower().split()[:1] not in (["want"], ["plot"])
+                 or ln.lower().split()[1:2] in [[w] for w in NO_PLOT]]
         lines.append(f"want {args.want}")
+    if args.no_plot:
+        lines.append("want none")
     try:
         if is_search(lines):
             base = Path(args.input).resolve().parent if args.input else None
@@ -68,6 +74,9 @@ def _figures(st, outdir: str) -> int:
     """The figures of every run, in the output directory: for the input's 'plot' nuclide if
     there is one, else for the run's daughter. A natural target has no single-isotope figures
     and gets a note only; a 'plot' nuclide the run does not make is an error (exit status 1)."""
+    if st.plot_off:               # 'plot none': matplotlib is not even loaded
+        print("isotopia_py: no figures (want none)", file=sys.stderr)
+        return 0
     from . import plots           # matplotlib is loaded only when figures are made
     di = parse_nuclide(st.plot) if st.plot else None
     sys.stdout.flush()

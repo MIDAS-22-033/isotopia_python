@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 from .constants import PARSYM, nuc
-from .inputdeck import REPO, parse_nuclide
+from .inputdeck import NO_PLOT, REPO, parse_nuclide
 from .state import IsotopiaError
 
 SCRIPT = REPO / "scripts" / "optimal_route_v4_step_beam.py"
@@ -67,10 +67,16 @@ def _words(lines: list[str]) -> list[tuple[str, list[str], str]]:
     return out
 
 
+def _no_plot(values: list[str]) -> bool:
+    """'want none' (or no, n, off): no figures, not an isotope."""
+    return len(values) == 1 and values[0].lower() in NO_PLOT
+
+
 def is_search(lines: list[str]) -> bool:
     """True when the input asks for a search: it wants an isotope and names no target."""
-    keys = {key for key, _, _ in _words(lines)}
-    return bool(keys & set(WANT_KEYWORDS)) and not keys & set(TARGET_KEYWORDS)
+    words = _words(lines)
+    wants = any(key in WANT_KEYWORDS and not _no_plot(values) for key, values, _ in words)
+    return wants and not any(key in TARGET_KEYWORDS for key, _, _ in words)
 
 
 def _error(line: str, detail: str) -> IsotopiaError:
@@ -126,8 +132,11 @@ def search_arguments(lines: list[str], outdir: str | None = None,
     projectiles: list[str] = []
     argv: list[str] = []
     energies = None
+    no_plot = False
     for key, values, line in _words(lines):
-        if key in WANT_KEYWORDS:
+        if key in WANT_KEYWORDS and _no_plot(values):
+            no_plot = True                  # want none: no figures of the ranked routes
+        elif key in WANT_KEYWORDS:
             if len(values) != 1:
                 raise _error(line, "give one isotope, e.g. want Tc99m")
             try:
@@ -204,6 +213,8 @@ def search_arguments(lines: list[str], outdir: str | None = None,
     else:
         argv = ["--de", repr(DEFAULT_STEP)] + argv
     argv = [di, "--projectile", *dict.fromkeys(projectiles)] + argv
+    if no_plot:
+        argv.append("--no-plot")
     if outdir is not None:
         argv += ["--out", str(outdir)]
     return argv

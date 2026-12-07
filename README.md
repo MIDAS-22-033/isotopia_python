@@ -155,7 +155,7 @@ One setting per line, `keyword value`, in any case; `#` starts a comment. Isotop
 
 | Keyword | Default | Meaning |
 |---|---|---|
-| `want` | run: the daughter | The isotope you want. A run draws its figures for it; without `element` and `mass` the file is a search for it. `plot` is the older name |
+| `want` | run: the daughter | The isotope you want. A run draws its figures for it; without `element` and `mass` the file is a search for it. `want none` draws no figures (in a search: none of the ranked routes). `plot` is the older name |
 | `projectile` | required | `p` proton, `d` deuteron, `t` triton, `h` helium-3, `a` alpha, `n` reactor neutrons, `g` photons. A search can try several: `projectile p d` |
 | `Ebeam` | required (not for `n`) | Beam energy into the target [MeV]. A search takes one energy or a range: `Ebeam 16`, `Ebeam 5 30` (1 MeV steps), `Ebeam 5 30 step 0.5`; without it a search tries 0.001-200 MeV |
 | `thickness` | 0.05 cm | Target thickness; the energy out of the back is worked out from it |
@@ -208,7 +208,7 @@ It writes `scan.csv`, `summary.txt` and the figures of every ranked route (`plot
 by default `runs/optimal_route/<isotope>/`. File names in `exclude` and `rarity` are relative
 to the input file's folder. A line that belongs to the other kind of file stops with a
 message that says so (an `Eback` in a search, a `rank` or an energy range in a run).
-`--want <isotope>` on the command line replaces the file's `want` line.
+`--want <isotope>` on the command line replaces the file's `want` line; `--no-plot` is `want none`.
 
 The search is `scripts/optimal_route_v4_step_beam.py`, which still works on its own with the
 same settings as command-line options (`--help`); `python -m isotopia_py` builds that command
@@ -686,6 +686,14 @@ Later changes that are not in ISOTOPIA 2.23:
      `figures_summary.txt`, into the output directory (`-o`) after every run, without any
      input line. `isotopia_py.run` itself draws nothing, so the library and the tests are
      unchanged; a run with `-o` that prints only to the terminal still gets its figures.
+   - **No figures**: the input line `plot none` (also `plot no`, `plot n`, `plot off`), or
+     `--no-plot` on the command line, makes the run write no figures. `--no-plot` overrides
+     the input's `plot` line. `scripts/optimal_route_v4_step_beam.py --no-plot` skips the
+     figures of its ranked routes. With `plot none`, matplotlib is not loaded at all.
+   - **Memoized runs**: the caches of the cross-section tables (`daughters._xs_table`) and of
+     the decay library (`kinetics._decay_library`) are shared by repeated runs in one process,
+     and they never plot. `isotopia_py.run` never loads `isotopia_py.plots`, and a second run in
+     the same process writes no figure (`tests/test_plot_keyword.py`).
    - **Daughter**: `plots.default_daughter`, the product (not the target) with the largest
      activity at the end of irradiation. `figures_summary.txt` says which nuclide was plotted.
      With a `plot <nuclide>` line (any case: `Cu64`, `Tc99m`, `Tc99_m1`, `Sb120m2`, `Sb120n`)
@@ -717,7 +725,8 @@ Later changes that are not in ISOTOPIA 2.23:
      the same names as in a run (`projectile`, `Ebeam`, `thickness`, `Ibeam`, `Tirrad`,
      `Tcool`, `fluxtotal`, `crosspath`) plus `rank`, `exclude`, `radioactive`, `rarity`,
      `steps`, `seed` and `jobs`. See *Running*.
-   - `want` is the new name of `plot` (both are read); `--want` of `--plot`.
+   - `want` is the new name of `plot` (both are read); `--want` of `--plot`. `want none` (as
+     `plot none`) turns the figures off, in a search those of its ranked routes (`--no-plot`).
    - A run refuses an energy range (`Ebeam 5 30`, which ISOTOPIA 2.23 read as `Ebeam 5`) and
      the search keywords, and a run with neither a target nor `want` says how to give either.
    - **Changed modules**: `inputdeck.py` (`want`, the checks), `run.py` (`_TARGET_KEYWORDS`),

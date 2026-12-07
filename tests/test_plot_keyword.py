@@ -93,3 +93,51 @@ def test_cli_plots_the_daughter_without_a_plot_line(tmp_path, capsys):
     assert "Plotted: Tc-99m, the daughter" in summary
     assert "Products at end of irradiation:" in summary
     assert "figures in" in capsys.readouterr().err
+
+
+@needs_libs
+def test_plot_none_makes_no_figures(tmp_path, capsys):
+    deck = tmp_path / "mo100.inp"
+    deck.write_text("\n".join(MO100 + ["plot none"]) + "\n", encoding="utf-8")
+    out = tmp_path / "results"
+    out.mkdir()
+    assert main([str(deck), "-o", str(out)]) == 0
+    assert not list(out.glob("*.png")) and not list(out.glob("*.gif"))
+    assert not (out / "figures_summary.txt").exists()
+    assert (out / "Tc099m.act").is_file()                       # the run itself is complete
+    assert "no figures (want none)" in capsys.readouterr().err
+    st = run(MO100 + ["plot none"], out=io.StringIO(), outdir=str(tmp_path))
+    assert st.plot_off and st.plot == ""
+
+
+@needs_libs
+def test_no_plot_flag_overrides_a_plot_line(tmp_path):
+    deck = tmp_path / "mo100.inp"
+    deck.write_text("\n".join(MO100 + ["plot Tc99m"]) + "\n", encoding="utf-8")
+    out = tmp_path / "results"
+    out.mkdir()
+    assert main([str(deck), "-o", str(out), "--no-plot"]) == 0
+    assert not list(out.glob("*.png"))
+
+
+@needs_libs
+def test_repeated_runs_with_memoized_tables_plot_nothing(tmp_path):
+    # The second run in one process reuses the memoized cross-section tables and decay library
+    # (daughters._xs_table, kinetics._decay_library). Neither the runs nor the caches may load
+    # the plots module or write a figure. A fresh process checks that plots is never imported.
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    script = (
+        "import io, sys\n"
+        "from isotopia_py.run import run\n"
+        "deck = " + repr(MO100 + ["plot none"]) + "\n"
+        "run(deck, out=io.StringIO(), outdir=sys.argv[1])\n"
+        "run(deck, out=io.StringIO(), outdir=sys.argv[1])\n"
+        "print('plots loaded:', 'isotopia_py.plots' in sys.modules)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=root,
+                          capture_output=True, text=True, check=True)
+    assert "plots loaded: False" in proc.stdout
+    assert not list(tmp_path.glob("*.png")) and not list(tmp_path.glob("*.gif"))
