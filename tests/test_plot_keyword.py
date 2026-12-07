@@ -76,3 +76,20 @@ def test_cli_plot_option_for_a_nuclide_not_made(tmp_path, capsys):
     assert "Au-198 is not made in this run" in capsys.readouterr().err
     assert not (out / "activity.png").exists()
     assert (out / "Mo099.act").is_file()                        # the run itself is complete
+
+
+@needs_libs
+def test_cli_plots_the_daughter_without_a_plot_line(tmp_path, capsys):
+    # No plot line and no --plot: every run gets figures, for the daughter (the product with
+    # the largest activity at end of irradiation), and the activities of all products.
+    deck = tmp_path / "mo100.inp"
+    deck.write_text("\n".join(MO100) + "\n", encoding="utf-8")
+    out = tmp_path / "results"
+    out.mkdir()
+    assert main([str(deck), "-o", str(out)]) == 0
+    for name in plots.FIGURES:
+        assert (out / name).stat().st_size > 0, name
+    summary = (out / "figures_summary.txt").read_text(encoding="utf-8")
+    assert "Plotted: Tc-99m, the daughter" in summary
+    assert "Products at end of irradiation:" in summary
+    assert "figures in" in capsys.readouterr().err

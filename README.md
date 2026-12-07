@@ -152,16 +152,18 @@ Residual products the library simply does not list are not made, as in ISOTOPIA 
 
 ### Figures
 
-Add a line `plot <nuclide>` to the input (the desired isotope, e.g. `plot Cu64` or
-`plot Tc99m`) and the command line draws its figures (`isotopia_py/plots.py`) into the
-output directory, next to the `.act` files, after the run (item 16 below):
+Every run of the command line draws its figures (`isotopia_py/plots.py`) into the output
+directory, next to the `.act` files, after the run (item 16 below). Without a `plot` line
+they are for the run's **daughter**, the product with the largest activity at the end of
+irradiation. A line `plot <nuclide>` in the input (e.g. `plot Cu64`, `plot Tc99m`), or
+`--plot <nuclide>` on the command line, names the desired isotope instead:
 
 ```bash
 mkdir -p results
-python -m isotopia_py inputs/cu64_optimal.inp -o results --plot Cu64 > results/isotopia.out
+python -m isotopia_py inputs/cu64_optimal.inp -o results > results/isotopia.out
 ```
 
-`--plot <nuclide>` does the same without editing the input (and overrides its `plot` line).
+The figures of the optimal-route search are described in item 16.
 `scripts/plot_route.py` runs an input file and draws the same figures, with `--tmax` to set
 the length of the mass scan:
 
@@ -573,12 +575,24 @@ Later changes that are not in ISOTOPIA 2.23:
      `_setup_in_alloy`), `run.py` (`layer_production`, `_layer_run`, `run(medium=...)`),
      `output.py` (`layer_production_out`, `_summed_products`, stack table). New:
      `tests/test_alloy_layers.py`.
-16. **Figures from the input: the `plot` keyword** (new):
-   - **Input**: `plot <nuclide>`, the desired isotope, in any case: `Cu64`, `Tc99m` or
-     `Tc99_m1` (first isomer), `Sb120m2` or `Sb120n` (second). `python -m isotopia_py` then
-     writes every figure of *Figures* above, and `figures_summary.txt`, into the output
-     directory (`-o`) after the run; `--plot <nuclide>` on the command line does the same and
-     overrides the input's line. `isotopia_py.run` itself draws nothing.
+16. **Automatic figures, for the daughter and all products** (new):
+   - **Always**: `python -m isotopia_py` writes the figures of *Figures* above, and
+     `figures_summary.txt`, into the output directory (`-o`) after every run, without any
+     input line. `isotopia_py.run` itself draws nothing, so the library and the tests are
+     unchanged; a run with `-o` that prints only to the terminal still gets its figures.
+   - **Daughter**: `plots.default_daughter`, the product (not the target) with the largest
+     activity at the end of irradiation. `figures_summary.txt` says which nuclide was plotted.
+     With a `plot <nuclide>` line (any case: `Cu64`, `Tc99m`, `Tc99_m1`, `Sb120m2`, `Sb120n`)
+     or `--plot`, that nuclide is plotted instead.
+   - **All products**: `activities_all.png` shows the activity over irradiation and cooling of
+     every radionuclide the run produces (the 40 largest by peak activity, with the total), and
+     `figures_summary.txt` lists the largest activities at the end of irradiation.
+   - **Ranked pathways** (`scripts/optimal_route_v4_step_beam.py`): after the ranking is written,
+     every ranked route gets its figures in `plots/<rank>_<projectile>-<target>_<energy>/` of the
+     search's output folder, at its best energy, for the search's desired isotope. Each folder has
+     the route's full isotopia_py output; `plots/index.txt` lists the routes in rank order. A
+     search with many routes takes time (about 1 min per route with its figures). The step-beam
+     search (`--steps`) gets no route figures.
    - **Terminal**: the summary still goes to standard output; progress and where the figures
      are go to standard error, so they show in the terminal when the summary is redirected.
    - **Checks before the run**: a name that cannot be read and a natural target (`mass 0`;

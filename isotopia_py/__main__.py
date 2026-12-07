@@ -4,10 +4,11 @@ Like ISOTOPIA 2.23 (``isotopia < isotopia.inp > isotopia.out``), the input is re
 from standard input when no file is given and the summary goes to standard
 output; .act and other files are written to the output directory.
 
-Not in ISOTOPIA 2.23: with an input line ``plot <nuclide>`` (e.g. ``plot Cu64``), or with
-``--plot <nuclide>``, the figures of isotopia_py.plots for that desired isotope are written
-to the output directory too, after the run. Progress and the figures' location go to
-standard error, so they show in the terminal when the summary is redirected to a file.
+Not in ISOTOPIA 2.23: after every run the figures of isotopia_py.plots are written to the
+output directory too, for the run's daughter (the product with the largest activity at end of
+irradiation), or for the desired isotope given by an input line ``plot <nuclide>`` (e.g.
+``plot Cu64``) or by ``--plot <nuclide>``. Progress and the figures' location go to standard
+error, so they show in the terminal when the summary is redirected to a file.
 """
 from __future__ import annotations
 
@@ -44,19 +45,23 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.flush()
         print(str(exc))
         return 1
-    if st.plot:
-        return _figures(st, args.outdir)
-    return 0
+    return _figures(st, args.outdir)
 
 
 def _figures(st, outdir: str) -> int:
-    """The figures for the input's 'plot' nuclide, in the output directory."""
-    from . import plots           # matplotlib is loaded only when figures are asked for
+    """The figures of every run, in the output directory: for the input's 'plot' nuclide if
+    there is one, else for the run's daughter. A natural target has no single-isotope figures
+    and gets a note only; a 'plot' nuclide the run does not make is an error (exit status 1)."""
+    from . import plots           # matplotlib is loaded only when figures are made
+    di = parse_nuclide(st.plot) if st.plot else None
     sys.stdout.flush()
-    print(f"isotopia_py: drawing the figures for {st.plot} ...", file=sys.stderr, flush=True)
+    print("isotopia_py: drawing the figures ...", file=sys.stderr, flush=True)
     try:
-        plots.make_figures(st, parse_nuclide(st.plot), outdir)
-    except (ValueError, KeyError) as exc:
+        plots.make_figures(st, di, outdir)
+    except ValueError as exc:
+        if di is None:            # automatic figures: a note, the run itself is complete
+            print(f"isotopia_py: no figures: {exc}", file=sys.stderr)
+            return 0
         print(f"isotopia_py: figures not made: {exc}", file=sys.stderr)
         return 1
     print(f"isotopia_py: figures in {outdir} (the numbers behind them in figures_summary.txt)",

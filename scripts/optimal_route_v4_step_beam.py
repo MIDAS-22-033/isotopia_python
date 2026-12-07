@@ -1220,6 +1220,56 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
 # Main
 # ----------------------------------------------------------------------------
 
+def _route_figures(job: tuple) -> str:
+    """Run one route at its best energy and draw its figures (a worker: picklable)."""
+    from isotopia_py import plots
+    spec, folder, di = job
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "isotopia.out", "w", encoding="utf-8", newline="\n") as fh:
+        st = run(spec.lines, out=fh, outdir=str(folder))
+    plots.make_figures(st, di, str(folder))
+    return str(folder)
+
+
+def write_route_figures(outdir: Path, di_name: str, rows: list[dict], specs: list[RunSpec], args) -> str:
+    """Figures for every ranked route, each at its best energy, in outdir/plots/<rank>_<route>/.
+
+    The routes are those of the ranking in summary.txt (same metric, same rarity weight), and
+    each folder holds the full isotopia_py output of that run plus the figures of
+    isotopia_py.plots for the desired isotope. plots/index.txt lists them in rank order.
+    """
+    from isotopia_py.inputdeck import parse_nuclide as parse_di
+    col = METRICS[args.metric][0]
+    ok = [r for r in rows if r["status"] == "ok" and r[col] is not None]
+    key = "score" if args.rarity else col
+    ranked = sorted(best_per_route(ok, col).values(), key=lambda r: r[key], reverse=True)
+    di = parse_di(di_name)
+    jobs, index = [], []
+    for rank, r in enumerate(ranked, 1):
+        if not r[col] or r[col] <= 0:
+            continue                      # no production on this route: nothing to draw
+        spec = next((s for s in specs if PARSYM[s.k0] == r["projectile"]
+                     and s.target.name == r["target"] and s.ebeam == r["Ebeam_MeV"]), None)
+        if spec is None:
+            continue
+        e = "reactor" if r["Ebeam_MeV"] is None else f"{r['Ebeam_MeV']:g}MeV"
+        folder = outdir / "plots" / f"{rank:02d}_{r['projectile']}-{r['target']}_{e}"
+        jobs.append((spec, folder, di))
+        index.append(f"{rank:2d}. {_route(r, di_name)}   {col} = {r[col]:.4e}   -> {folder.name}")
+    if jobs:
+        print(f"drawing the figures of {len(jobs)} routes ...", file=sys.stderr)
+        if args.jobs > 1:
+            with ProcessPoolExecutor(args.jobs) as pool:
+                list(pool.map(_route_figures, jobs))
+        else:
+            for job in jobs:
+                _route_figures(job)
+    text = "\n".join(index) + "\n" if index else "no route produced the DI: no figures\n"
+    (outdir / "plots").mkdir(parents=True, exist_ok=True)
+    (outdir / "plots" / "index.txt").write_text(text, encoding="utf-8")
+    return text
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("di", help="desired isotope, e.g. Tc99_m1, Cu64, Tc99_g")
@@ -1337,6 +1387,7 @@ def main(argv=None) -> int:
 
     outdir = Path(args.out) if args.out else ROOT / "runs" / "optimal_route" / di_name
     print(write_outputs(outdir, di_name, rows, warnings, args))
+    print(write_route_figures(outdir, di_name, rows, specs, args))
     print(f"results in {outdir}", file=sys.stderr)
     return 0
 
