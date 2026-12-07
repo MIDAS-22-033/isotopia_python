@@ -15,17 +15,48 @@ from .state import IsotopiaError, State
 # Natural abundances (keyword abundance, manual Sec. 6.1; Eq. 4.9)
 # ----------------------------------------------------------------------------
 
-def abundance(st: State) -> None:
-    """Read natural abundances (user file or files/abundance/zNNN) and normalise."""
-    abfile = None
+def _abundance_file(st: State) -> str:
+    """The abundance file: the user's ('abundance' keyword) or files/abundance/zNNN."""
     for line in st.inline:
         if line[:9] == "abundance":
             rest = line[10:].strip()
             if rest:
-                abfile = rest.replace(",", " ").split()[0]
-                break
-    if abfile is None:
-        abfile = st.path + "files/abundance/z" + i(st.Ztarget, 3, 3)
+                return rest.replace(",", " ").split()[0]
+    return st.path + "files/abundance/z" + i(st.Ztarget, 3, 3)
+
+
+def natural_mass_number(st: State) -> np.float32 | None:
+    """Abundance-weighted mass number of the target element [g/mol], or None.
+
+    Not in the Fortran. Same file, normalisation and single-precision sum as the
+    natural-target molar mass in rates._setup_target (st.Amolar), so an enriched
+    target scaled with it has the same atoms per cm3 as the natural element.
+    None if the element has no abundance file (no natural isotopes).
+    """
+    abfile = _abundance_file(st)
+    if not os.path.exists(abfile):
+        return None
+    masses, abun = [], []
+    with open(abfile, encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\r\n").ljust(19)
+            try:
+                ia = fixed_int(line[4:8])
+                ab = S(float(line[8:19])) if line[8:19].strip() else S(0)
+            except ValueError:
+                raise IsotopiaError(f" ISOTOPIA-error: Format error in abundance file {abfile}") from None
+            if ia != 0:
+                masses.append(ia)
+                abun.append(S(0.01) * ab)
+    total = sum(abun, S(0))
+    if not masses or total <= 0:
+        return None
+    return sum((a / total * S(m) for a, m in zip(abun, masses)), S(0))
+
+
+def abundance(st: State) -> None:
+    """Read natural abundances (user file or files/abundance/zNNN) and normalise."""
+    abfile = _abundance_file(st)
     if not os.path.exists(abfile):
         raise IsotopiaError(" ISOTOPIA-error: No natural isotopes for this element, "
                             "the mass keyword must be different from 0")
