@@ -28,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plot", metavar="NUCLIDE",
                         help="draw the figures for this desired isotope, e.g. Cu64 or Tc99m "
                              "(as the input line 'plot NUCLIDE'; overrides it)")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="make no figures (as the input line 'plot none'; overrides it)")
     parser.add_argument("--fortran-defaults", action="store_true",
                         help="use ISOTOPIA 2.23's defaults (its density table, Bethe-Bloch "
                              "stopping power, single hits, no extra output) to reproduce its results")
@@ -39,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
         lines = sys.stdin.read().splitlines()
     if args.plot:
         lines.append(f"plot {args.plot}")      # the last 'plot' line wins
+    if args.no_plot:
+        lines.append("plot none")
     try:
         st = run(lines, outdir=args.outdir, fortran_defaults=args.fortran_defaults)
     except IsotopiaError as exc:
@@ -52,6 +56,9 @@ def _figures(st, outdir: str) -> int:
     """The figures of every run, in the output directory: for the input's 'plot' nuclide if
     there is one, else for the run's daughter. A natural target has no single-isotope figures
     and gets a note only; a 'plot' nuclide the run does not make is an error (exit status 1)."""
+    if st.plot_off:               # 'plot none': matplotlib is not even loaded
+        print("isotopia_py: no figures (plot none)", file=sys.stderr)
+        return 0
     from . import plots           # matplotlib is loaded only when figures are made
     di = parse_nuclide(st.plot) if st.plot else None
     sys.stdout.flush()

@@ -580,6 +580,14 @@ Later changes that are not in ISOTOPIA 2.23:
      `figures_summary.txt`, into the output directory (`-o`) after every run, without any
      input line. `isotopia_py.run` itself draws nothing, so the library and the tests are
      unchanged; a run with `-o` that prints only to the terminal still gets its figures.
+   - **No figures**: the input line `plot none` (also `plot no`, `plot n`, `plot off`), or
+     `--no-plot` on the command line, makes the run write no figures. `--no-plot` overrides
+     the input's `plot` line. `scripts/optimal_route_v4_step_beam.py --no-plot` skips the
+     figures of its ranked routes. With `plot none`, matplotlib is not loaded at all.
+   - **Memoized runs**: the caches of the cross-section tables (`daughters._xs_table`) and of
+     the decay library (`kinetics._decay_library`) are shared by repeated runs in one process,
+     and they never plot. `isotopia_py.run` never loads `isotopia_py.plots`, and a second run in
+     the same process writes no figure (`tests/test_plot_keyword.py`).
    - **Daughter**: `plots.default_daughter`, the product (not the target) with the largest
      activity at the end of irradiation. `figures_summary.txt` says which nuclide was plotted.
      With a `plot <nuclide>` line (any case: `Cu64`, `Tc99m`, `Tc99_m1`, `Sb120m2`, `Sb120n`)

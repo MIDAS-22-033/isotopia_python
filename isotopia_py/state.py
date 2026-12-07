@@ -127,6 +127,7 @@ class State:
     Adepth: int = 20
     xsfile: dict = field(default_factory=dict)
     plot: str = ""                        # not in ISOTOPIA 2.23: desired isotope for the figures
+    plot_off: bool = False                # not in ISOTOPIA 2.23: 'plot none', no figures
 
     # Files
     nuclide: str = ""

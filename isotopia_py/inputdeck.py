@@ -186,6 +186,7 @@ def read_keywords(st: State) -> None:
     st.xsfile = {}
     st.userpath = ""            # not in ISOTOPIA 2.23: user cross-section folder (crosspath)
     st.plot = ""                # not in ISOTOPIA 2.23: desired isotope for the figures (plot)
+    st.plot_off = False         # not in ISOTOPIA 2.23: 'plot none' turns the figures off
     st.source = "ISOTOPIA"
     st.oformat = "YANDF-0.4"
 
@@ -334,14 +335,21 @@ def read_keywords(st: State) -> None:
                 # Not in ISOTOPIA 2.23: plot <nuclide>, e.g. plot Cu64 or plot Tc99m. The
                 # command line (python -m isotopia_py) draws the figures of isotopia_py.plots
                 # for that desired isotope into the output directory after the run.
+                if val.strip().lower() in _NO_PLOT:
+                    st.plot_off = True          # plot none: no figures after this run
+                    continue
                 try:
                     parse_nuclide(val)
                 except ValueError as exc:
                     raise _read_error(line, str(exc)) from None
                 st.plot = val.strip()
+                st.plot_off = False
         except ReadError as exc:
             raise _read_error(line, str(exc)) from None
 
+
+# 'plot none' (or no, n, off): the run makes no figures
+_NO_PLOT = ("none", "no", "n", "off")
 
 _NUCLIDE = re.compile(r"^([a-z]{1,2})(\d{1,3})(?:_?(g|m|m1|n|m2))?$")
 
@@ -669,11 +677,14 @@ def inputout(st: State) -> None:
     if not st.fortran_defaults:     # not in ISOTOPIA 2.23
         w(" hits                " + yesno(st.flaghits)
           + "     flaghits     flag to hit reaction products with the beam (double hitting)")
-    if st.plot:                     # not in ISOTOPIA 2.23
+    if st.plot or st.plot_off:      # not in ISOTOPIA 2.23
         w(" #")
         w(" # Figures")
         w(" #")
-        w(" plot      " + st.plot.rjust(11) + "     plot         desired isotope for the figures")
+        if st.plot_off:
+            w(" plot      " + "none".rjust(11) + "     plot         no figures for this run")
+        else:
+            w(" plot      " + st.plot.rjust(11) + "     plot         desired isotope for the figures")
     w()
 
 
