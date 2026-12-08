@@ -37,6 +37,8 @@ of global arrays.
 | `isotopia_py/srim.py`, `isotopia_py/srim_tables/` | – (new) | SRIM stopping tables for `p`, `d`, `t`, `h` and `a` in the 92 elements from H to U and in the alloys of `alloys.csv` (item 13), converted to MeV/cm; the default stopping power (see items 7, 9 and 13 below) |
 | `isotopia_py/energyloss.py` | – (new) | energy loss through a layer: thickness from (E_in, E_out) and exit energy from (E_in, thickness); used for the `thickness` input (see items 8 and 9 below) |
 | `isotopia_py/xslibrary.py` | – (new) | user cross sections (`crosspath y`): each table read from `user.libs/` when it has it, else from the default library (see item 14 below) |
+| `isotopia_py/run_cache.py` | – (new) | on-disk memoization of runs: a run is saved once and reused for any DI with the same input, data folders and code |
+| `scripts/sweep_all_di.py` | – (new) | one run per projectile, library target and beam energy; tables of every product as a DI (full table, best energy per route, best route per DI), and the same `natural_*` tables for natural-abundance targets (`mass 0` runs); `--estimate N` projects run time and disk use |
 
 ## Setup
 
