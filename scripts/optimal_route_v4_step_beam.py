@@ -43,10 +43,21 @@ A route is excluded if its target, or a parent that feeds the DI by decay in
 the ISOTOPIA model (same A, Z-1 beta- or Z+1 beta+), is on the list.
 Names: Tc99 (any state), Tc99_g (ground), Tc99_m1 / Tc99_m2 (isomers).
 
-Rarity weighting (--rarity WORKBOOK): each route's score is its mass metric times
-(1 + Delta)/2, with Delta = rarity(DI) - rarity(target) from the team's price /
-obtainability workbook (see `RarityIndex`). Routes whose target is rarer than the
-DI are kept but scored lower and flagged. --exclude is applied independently.
+Economic weighting (--region, --w-obtain, --w-price): each route's mass is weighted by
+the obtainability and price of its target material in the chosen region (us = United
+States, the default; eu = Europe; cn = China), from isotopia_py/data/element_economics.csv:
+
+    score = mass x (1 - w_obtain * O) x (1 - w_price * P)
+
+O = obtainability, the region's import reliance / 100 (0 = most obtainable, 1 = least);
+P = price index, log scale within the region (0 = cheapest, 1 = most expensive). The
+weights w_obtain and w_price (each 0-1, default 0 = not used) say how much each matters.
+The summary always lists, for every ranked target, the price and import reliance used,
+the form priced (e.g. carbon as anthracite coal) and their sources.
+
+    python scripts/optimal_route_v4_step_beam.py Cu64 -p p --de 1 --region eu --w-obtain 0.7 --w-price 0.3
+
+--exclude is applied independently of the weighting.
 
 Needs files/ and the cross-section library isotopia.libs/ inside this repository,
 exactly as for `isotopia_py.run`.
@@ -67,6 +78,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from isotopia_py import economics  # noqa: E402
 from isotopia_py.constants import AVOGADRO, NUC, NUMTIME, PARA, PARMASS, PARSYM, PARZ, nuc  # noqa: E402
 from isotopia_py.fortran import endf_float  # noqa: E402
 from isotopia_py.inputdeck import machine, user_directory  # noqa: E402
@@ -329,169 +341,63 @@ def molar_mass(path: str, Z: int, A: int) -> float:
 
 
 # ----------------------------------------------------------------------------
-# Rarity index (team workbook Element_Prices_per_Gram_USD.xlsx)
+# Economic weighting: obtainability and price of the target in the chosen region
 # ----------------------------------------------------------------------------
 
-RARITY_BASES = ("price", "obtainability")
-_ISOTOPE_IN_TEXT = re.compile(r"-(\d{1,3})(m)?(?![\d%])")   # "Technetium-99m", "93% U-235"
+def target_economics(name: str, region: str) -> economics.Economics | None:
+    """Price and obtainability of target nuclide `name` (ground state) in `region`."""
+    try:
+        Z, A, _ = parse_nuclide(name)
+        return economics.lookup(Z, A, 0, region)
+    except (KeyError, ValueError):
+        return None
 
 
-def _num(v) -> float:
-    """Excel N(): numbers pass through, anything else (blank, text) is 0."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+def economic_weight(name: str, args, warnings: list[str]) -> tuple[float, float | None, float | None]:
+    """(weight, O, P) of target `name`: weight = (1 - w_obtain O)(1 - w_price P)."""
+    e = target_economics(name, args.region)
+    if e is None:
+        warnings.append(f"economics: no price or obtainability data for {name}; weight 1")
+        return 1.0, None, None
+    return e.weight_factor(args.w_obtain, args.w_price), e.obtainability, e.price_index
 
 
-def _isotope_from_text(text: str) -> tuple[int, int] | None:
-    """(A, I) named in a workbook label, e.g. 'Technetium-99m' -> (99, 1); None if absent."""
-    if "deuterium" in text.lower():
-        return 2, 0
-    m = _ISOTOPE_IN_TEXT.search(text)
-    return (int(m.group(1)), 1 if m.group(2) else 0) if m else None
-
-
-class RarityIndex:
-    """Rarity index in [0, 1] (0 = least rare) per nuclide, read from the team workbook.
-
-    The workbook stores formulas without cached values, so they are evaluated here
-    from the raw columns, exactly as written in the sheet:
-
-    price          'Price per gram' column I: (ln F - ln F_min) / (ln F_max - ln F_min),
-                   F = average market price (USD/g); min and max over every row with
-                   F > 0, isotope rows included.
-    obtainability  'US supply ranking' column E: H/100 * (W + (1 - W) * K/100), with
-                   H = import reliance used (%), K = China + Russia share (%), taken as
-                   min(100, China + Russia), or the sheet's assumed share when both are
-                   blank; W and the assumed share come from cells E3 and E4. Only rows
-                   7-85 are ranked (the sheet's own lookup range).
-
-    Lookup order, following the team's 'Rarity Index Structure' diagram, with every
-    fallback recorded as a flag: isotope-specific price row if one exists, else the
-    element row; if the chosen basis has no value, the other basis; if neither, 0.
-    Obtainability is defined per element in the workbook, so it never has an
-    isotope-level value and that is not flagged.
-    """
-
-    def __init__(self, path: str | os.PathLike):
-        try:
-            import openpyxl  # optional: only needed when --rarity is used
-        except ImportError:
-            raise SystemExit("--rarity needs openpyxl (pip install openpyxl)") from None
-        wb = openpyxl.load_workbook(path, data_only=False, read_only=True)
-
-        # Price sheet: columns located by header text, not position
-        rows = list(wb["Price per gram"].iter_rows(values_only=True))
-        h = {str(name).strip(): k for k, name in enumerate(rows[0]) if name}
-        cz, crow, cform = h["Z"], h["Row type"], h["Form / isotope priced"]
-        cprice, cregion = h["Average market price (USD per gram)"], h["Market / region of price"]
-        self.element_price: dict[int, tuple[float, str]] = {}
-        self.isotope_price: dict[tuple[int, int, int], tuple[float, str]] = {}
-        positive = []
-        for r in rows[1:]:
-            if not isinstance(r[cz], int) or _num(r[cprice]) <= 0:
-                continue
-            Z, price, region = r[cz], _num(r[cprice]), str(r[cregion])
-            positive.append(price)
-            kind = str(r[crow])
-            if kind.startswith("Element"):
-                self.element_price.setdefault(Z, (price, region))
-                if "main isotope" in kind:       # e.g. 'Element — main isotope (Pu-239)'
-                    iso = _isotope_from_text(kind)
-                    if iso:
-                        self.isotope_price[(Z, *iso)] = (price, region)
-            elif kind.startswith("Isotope variant"):
-                iso = _isotope_from_text(str(r[cform])) or _isotope_from_text(kind)
-                if iso:
-                    self.isotope_price[(Z, *iso)] = (price, region)
-        self._ln_min, self._ln_max = np.log(min(positive)), np.log(max(positive))
-
-        # Obtainability sheet: settings in E3/E4, header on row 6, ranked rows 7-85
-        ws = wb["US supply ranking"]
-        cells = list(ws.iter_rows(min_row=1, max_row=85, values_only=True))
-        W, assumed = _num(cells[2][4]), _num(cells[3][4])
-        hdr = {str(name).strip(): k for k, name in enumerate(cells[5]) if name}
-        ch = hdr["Import reliance used (%)"]
-        cchina, crussia = hdr["China share of imports (%)"], hdr["Russia share of imports (%)"]
-        self.obtainability: dict[int, float] = {}
-        for r in cells[6:85]:
-            if not isinstance(r[1], int) or not isinstance(r[ch], (int, float)):
-                continue
-            china, russia = r[cchina], r[crussia]
-            K = assumed * 100 if china is None and russia is None else min(100.0, _num(china) + _num(russia))
-            self.obtainability[r[1]] = r[ch] / 100 * (W + (1 - W) * K / 100)
-
-    def _price(self, Z: int, A: int, I: int, flags: list[str]) -> float | None:
-        name = nuclide_name(Z, A, I)
-        hit = self.isotope_price.get((Z, A, I))
-        if hit is None and Z in self.element_price:
-            hit = self.element_price[Z]
-            flags.append(f"{name}: element-level price used (no isotope row)")
-        if hit is None:
-            return None
-        price, region = hit
-        if not region.startswith("United States"):
-            flags.append(f"{name}: price is from '{region}', not the U.S. market")
-        return self.log_normalised(price)
-
-    def log_normalised(self, price: float) -> float:
-        """Sheet column I: price (USD/g) on a log scale between the sheet's min and max -> [0, 1]."""
-        return float((np.log(price) - self._ln_min) / (self._ln_max - self._ln_min))
-
-    def lookup(self, Z: int, A: int, I: int, basis: str) -> tuple[float, list[str]]:
-        """Rarity index (0-1) of nuclide (Z, A, I) on `basis`, plus fallback flags."""
-        flags: list[str] = []
-        name = nuclide_name(Z, A, I)
-        get = {"price": lambda: self._price(Z, A, I, flags),
-               "obtainability": lambda: self.obtainability.get(Z)}
-        other = RARITY_BASES[1 - RARITY_BASES.index(basis)]
-        value = get[basis]()
-        if value is None:
-            value = get[other]()
-            if value is not None:
-                flags.append(f"{name}: no {basis} value, used {other}")
-        if value is None:
-            flags.append(f"{name}: no price or obtainability value, assumed 0")
-            value = 0.0
-        return value, flags
-
-
-def apply_rarity(rows: list[dict], di: Nuclide, index: RarityIndex, basis: str, col: str,
-                 warnings: list[str]) -> None:
-    """Add rarity columns and score = row[col] * weight to every successful row (in place).
-
-    Rarity depends only on the target (P1, ground state) and the DI, so it is looked
-    up once per target; each fallback flag and each target rarer than the DI is
-    reported once in `warnings`.
-    """
-    r_di, di_flags = index.lookup(*di, basis)
-    warnings.extend(f"rarity: {f}" for f in di_flags)
-    per_target: dict[str, tuple[float, float, float, list[str]]] = {}
+def apply_economics(rows: list[dict], col: str, args, warnings: list[str]) -> None:
+    """Add O_target, P_target, econ_weight and score = row[col] x economic weight
+    to every successful row (in place). The weights depend only on the target."""
+    per_target: dict[str, tuple[float, float | None, float | None]] = {}
     for row in rows:
         if row["status"] != "ok" or row.get(col) is None:
             continue
         name = row["target"]
         if name not in per_target:
-            Z, A, _ = parse_nuclide(name)
-            r_t, flags = index.lookup(Z, A, 0, basis)
-            delta, weight = rarity_weight(r_t, r_di)
-            per_target[name] = (r_t, delta, weight, flags)
-            warnings.extend(f"rarity: {f}" for f in flags)
-            if delta < 0:
-                warnings.append(f"rarity: target {name} is rarer than the DI "
-                                f"(R = {r_t:.3f} vs {r_di:.3f}); kept with weight {weight:.3f}")
-        r_t, delta, weight, flags = per_target[name]
-        row.update(R_target=r_t, R_DI=r_di, delta_R=delta, rarity_weight=weight,
-                   score=row[col] * weight, rarity_flags="; ".join(di_flags + flags))
+            per_target[name] = economic_weight(name, args, warnings)
+        w, O, P = per_target[name]
+        row.update(O_target=O, P_target=P, econ_weight=w,
+                   score=row[col] * w)
 
 
-def rarity_weight(r_target: float, r_di: float) -> tuple[float, float]:
-    """Delta = R_DI - R_target in [-1, 1] and weight (1 + Delta) / 2 in [0, 1].
-
-    Delta < 0 means the starting material is rarer than the product; the route is
-    kept but its score is scaled down (weight 0 when the target is maximally rare
-    and the product is not rare at all).
-    """
-    delta = r_di - r_target
-    return delta, (1.0 + delta) / 2.0
+def economics_lines(targets, args) -> list[str]:
+    """The data note for every ranked target: price, form, import reliance and their sources."""
+    region = economics.REGION_NAMES[args.region]
+    out = [f"Target material data (region: {region}; weights: obtainability {args.w_obtain:g}, "
+           f"price {args.w_price:g}; score = mass x (1 - w_obtain O) x (1 - w_price P))"]
+    groups: dict[tuple, list[str]] = {}       # one note per element (or per isotope with its own row)
+    found: dict[tuple, economics.Economics | None] = {}
+    for name in dict.fromkeys(targets):
+        e = target_economics(name, args.region)
+        key = (name,) if e is None else (e.Z, e.A if e.exact else 0)
+        groups.setdefault(key, []).append(name)
+        found[key] = e
+    for key, names in groups.items():
+        e = found[key]
+        if e is None:
+            out.append(f"{names[0]} [{region}]\n    no price or obtainability data in element_economics.csv")
+            continue
+        label = (names[0] if e.exact and e.A else f"{e.symbol} (target{'s' if len(names) > 1 else ''} "
+                 f"{', '.join(names)})")
+        out.append(e.describe(label) + f"\n    Weight: {e.weight_factor(args.w_obtain, args.w_price):.3f}")
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -1155,10 +1061,6 @@ def run_step_search(args, di: StateKey, di_name: str, M_di: float, specs: list[R
     if args.crosspath:
         warnings.extend(user_table_warnings(results))
     decay = DecayLibrary(path)
-    rarity = RarityIndex(args.rarity) if args.rarity else None
-    r_di = rarity.lookup(*di, args.rarity_basis) if rarity else None
-    if r_di:
-        warnings.extend(f"rarity: {f}" for f in r_di[1])
     pick = "eoc" if args.metric == "eoc" else "eoi"
     g_per_atom = M_di / float(AVOGADRO)
     results_rows = []
@@ -1191,13 +1093,7 @@ def run_step_search(args, di: StateKey, di_name: str, M_di: float, specs: list[R
                            decay_matrix(nodes, decay), N_T0, runs[0]["t_irr"],
                            runs[0]["t_cool"], idx[di])
         best = optimise_steps(prob, args.steps, pick, seed=args.seed)
-        weight = 1.0
-        if rarity:
-            r_t, flags = rarity.lookup(*target, args.rarity_basis)
-            warnings.extend(f"rarity: {f}" for f in flags)
-            delta, weight = rarity_weight(r_t, r_di[0])
-            if delta < 0:
-                warnings.append(f"rarity: target {tname} is rarer than the DI; kept with weight {weight:.3f}")
+        weight, _, _ = economic_weight(tname, args, warnings)
         row.update(chain=", ".join(nuclide_name(*s) for s in nodes[1:]),
                    m_const_g=best["constant"]["atoms"] * g_per_atom, E_const=best["constant"]["E"],
                    m_step_g=best["atoms"] * g_per_atom, schedule=best, weight=weight,
@@ -1215,7 +1111,7 @@ def write_step_outputs(args, di_name: str, rows: list[dict], warnings: list[str]
     with open(outdir / "steps.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["projectile", "target", "step", "E_MeV", "start_s", "duration_s",
-                    "m_step_g", "m_const_g", "E_const_MeV", "rarity_weight", "score", "chain"])
+                    "m_step_g", "m_const_g", "E_const_MeV", "weight", "score", "chain"])
         for r in ok:
             s = r["schedule"]
             for k, (E, t0, dt) in enumerate(zip(s["energies"], s["starts"], s["durations"]), 1):
@@ -1228,21 +1124,21 @@ def write_step_outputs(args, di_name: str, rows: list[dict], warnings: list[str]
                 f"Tirrad: {args.tirrad}   Tcool: {args.tcool}")
     out = [f"Step-beam optimisation for {di_name}: {args.steps} energy steps", settings,
            *([USER_XS_LINE] if args.crosspath else []),
-           f"Objective: DI mass at {when}" + (f" x rarity weight ({args.rarity_basis})" if args.rarity else ""),
-           "", STEP_ASSUMPTIONS]
+           f"Objective: DI mass at {when} x economic weight ({economics.REGION_NAMES[args.region]})",
+           "", STEP_ASSUMPTIONS, *economics_lines([r["target"] for r in ok], args), ""]
     for r in ok:
         s = r["schedule"]
         gain = r["m_step_g"] / r["m_const_g"] - 1 if r["m_const_g"] > 0 else 0.0
         out.append(f"{r['projectile']}+{r['target']}: m = {r['m_step_g']:.4e} g with steps vs "
-                   f"{r['m_const_g']:.4e} g at the best constant {r['E_const']:.3g} MeV ({gain:+.2%})"
-                   + (f", rarity weight {r['weight']:.3f}" if args.rarity else ""))
+                   f"{r['m_const_g']:.4e} g at the best constant {r['E_const']:.3g} MeV ({gain:+.2%}), "
+                   f"weight {r['weight']:.3f}, score {r['score']:.4e}")
         for k, (E, t0, dt) in enumerate(zip(s["energies"], s["starts"], s["durations"]), 1):
             out.append(f"    step {k}: {E:8.3f} MeV  from t = {t0 / 3600:9.3f} h  for {dt / 3600:9.3f} h")
         out.append(f"    chain feeding the DI: {r['chain']}")
     if ok:
         r = ok[0]
         out += ["", (f"OPTIMAL: {r['target']}({r['projectile']},x){di_name} with {args.steps} steps, "
-                     f"m = {r['m_step_g']:.4e} g")]
+                     f"m = {r['m_step_g']:.4e} g, weight = {r['weight']:.3f}")]
     else:
         out += ["", "OPTIMAL: none - no route produced the DI"]
     for r in rows:
@@ -1296,7 +1192,7 @@ def library_emin(crosspath: str, k0: int, t: Target, userpath: str = "") -> floa
 
 CSV_FIELDS = ["projectile", "target", "stable", "Ebeam_MeV", "Eback_MeV", "Leff_cm", "stopping",
               "m_rate", "m_rate_unit", "m_EOI_g", "m_EOC_g",
-              "R_target", "R_DI", "delta_R", "rarity_weight", "score", "rarity_flags", "status", "note"]
+              "O_target", "P_target", "econ_weight", "score", "status", "note"]
 
 # Ranking options: --metric name -> (CSV column, description)
 METRICS = {
@@ -1353,11 +1249,13 @@ Assumptions and limitations
 - Exclusion checks the target and the one-step decay precursors ISOTOPIA models;
   longer chains are not tracked by the code.
 - Radiotoxicity and processing time are not part of the ranking yet.
-- Rarity (only with --rarity): index from the team workbook, U.S. market prices
-  (log-normalised over the whole sheet) or U.S. obtainability; region selection is
-  not possible because the workbook holds one value per element. Element prices
-  stand in for isotopes without their own row, so enriched targets (e.g. Mo-100)
-  are scored as the natural element and their rarity is underestimated.
+- Economic weight: score = mass x (1 - w_obtain O) x (1 - w_price P) for the target
+  material in the chosen region (--region, default us), O = import reliance / 100
+  (supplier countries not considered), P = price index (log scale within the region).
+  Data: isotopia_py/data/element_economics.csv, from the team workbook
+  Element_Prices_per_Gram_USD.xlsx. A missing O or P is not penalised. Element prices
+  stand in for isotopes without their own row, so enriched targets (e.g. Mo-100) are
+  priced as the natural element (enrichment cost not included).
 """
 
 
@@ -1404,30 +1302,33 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
            *([USER_XS_LINE] if args.crosspath else []), f"Ranked by: {desc}", "", ASSUMPTIONS]
 
     # Best energy per (projectile, target) under the chosen metric, then rank the routes.
-    # The rarity weight is the same for every energy of a route, so it changes the
+    # The economic weight is the same for every energy of a route, so it changes the
     # order of routes but never which energy is best for a route.
     best = best_per_route(ok, col)
-    key = "score" if args.rarity else col
+    for r in best.values():
+        r["score"] = r[col] * r.get("econ_weight", 1.0)
+    key = "score"
     ranked = sorted(best.values(), key=lambda r: r[key], reverse=True)
-    if args.rarity:
-        desc = f"{desc} x rarity weight ({args.rarity_basis})"
+    desc = f"{desc} x economic weight ({economics.REGION_NAMES[args.region]})"
+    out += economics_lines([r["target"] for r in ranked], args) + [""]
     out.append(f"Best energy per route (ranked by {desc})")
     out.append(f"{'proj':>4} {'target':>8} {'stable':>6} {'Ebeam':>9} {'Eback':>9} "
                f"{'rate':>11} {'rate unit':>10} {'m_EOI [g]':>11} {'m_EOC [g]':>11}"
-               + (f" {'R_tgt':>6} {'dR':>6} {'weight':>6} {'score':>11}" if args.rarity else ""))
+               + f" {'O':>6} {'P':>6} {'econ_w':>6} {'score':>11}")
     for r in ranked:
         line = (f"{r['projectile']:>4} {r['target']:>8} {'yes' if r['stable'] else 'no':>6} "
                 f"{_fmt(r['Ebeam_MeV']):>9} {_fmt(r['Eback_MeV']):>9} "
                 f"{r['m_rate']:11.4e} {r['m_rate_unit']:>10} {r['m_EOI_g']:11.4e} {r['m_EOC_g']:11.4e}")
-        if args.rarity:
-            line += (f" {r['R_target']:6.3f} {r['delta_R']:+6.3f} {r['rarity_weight']:6.3f} {r['score']:11.4e}"
-                     + ("  <- target rarer than DI" if r["delta_R"] < 0 else ""))
+        O, P = r.get("O_target"), r.get("P_target")
+        line += (f" {'-' if O is None else f'{O:.3f}':>6} {'-' if P is None else f'{P:.3f}':>6}"
+                 f" {r.get('econ_weight', 1.0):6.3f} {r['score']:11.4e}")
         out.append(line)
     out.append("")
     if ranked and ranked[0][key] > 0:
         r = ranked[0]
-        extra = f", rarity weight = {r['rarity_weight']:.3f}" if args.rarity else ""
-        out.append(f"OPTIMAL ({args.metric}{' + rarity' if args.rarity else ''}): {_route(r, di_name)}, "
+        extra = f", economic weight = {r.get('econ_weight', 1.0):.3f}, score = {r['score']:.4e}"
+        econ = f" + economics {args.region}" if args.w_obtain or args.w_price else ""
+        out.append(f"OPTIMAL ({args.metric}{econ}): {_route(r, di_name)}, "
                    f"m_EOC = {r['m_EOC_g']:.4e} g, rate = {r['m_rate']:.4e} {r['m_rate_unit']}{extra}")
     else:
         out.append("OPTIMAL: none - no route produced the DI")
@@ -1540,10 +1441,13 @@ def parse_args(argv=None):
     ap.add_argument("--metric", choices=list(METRICS), default="eoc",
                     help="ranking: eoc = DI mass at end of cooling (default), eoi = DI mass at "
                          "end of irradiation, rate = initial mass production rate")
-    ap.add_argument("--rarity", default=None, metavar="WORKBOOK",
-                    help="weight the ranking by rarity from the team price/obtainability workbook (.xlsx)")
-    ap.add_argument("--rarity-basis", choices=RARITY_BASES, default="price",
-                    help="rarity basis (default price); the other basis is the fallback")
+    ap.add_argument("--region", choices=economics.REGIONS, default=economics.DEFAULT_REGION,
+                    help="region whose prices and import reliance are used: us (United States, "
+                         "default), eu (Europe), cn (China)")
+    ap.add_argument("--w-obtain", type=float, default=0.0, metavar="W",
+                    help="weight 0-1 of obtainability (import reliance) in the score (default 0)")
+    ap.add_argument("--w-price", type=float, default=0.0, metavar="W",
+                    help="weight 0-1 of the price index in the score (default 0)")
     ap.add_argument("--steps", type=int, default=None, metavar="N",
                     help="optimise a step-function beam with N energy steps (charged particles only); "
                          "uses full decay chains and a time-dependent solver")
@@ -1564,6 +1468,9 @@ def parse_args(argv=None):
         ap.error("need 0 < emin < emax <= 200 MeV (library upper limit)")
     if args.de <= 0 or args.thickness <= 0:
         ap.error("--de and --thickness must be positive")
+    for name in ("w_obtain", "w_price"):
+        if not 0.0 <= getattr(args, name) <= 1.0:
+            ap.error(f"--{name.replace('_', '-')} must be between 0 and 1")
     if args.steps is not None and (args.steps < 1 or args.metric == "rate"):
         ap.error("--steps needs N >= 1 and --metric eoc or eoi")
     if args.coarse < args.de:
@@ -1651,8 +1558,7 @@ def main(argv=None) -> int:
     warnings.extend(stopping_warnings(rows))
     if args.crosspath:
         warnings.extend(user_table_warnings(rows))
-    if args.rarity:
-        apply_rarity(rows, di, RarityIndex(args.rarity), args.rarity_basis, METRICS[args.metric][0], warnings)
+    apply_economics(rows, METRICS[args.metric][0], args, warnings)
 
     outdir = Path(args.out) if args.out else ROOT / "runs" / "optimal_route" / di_name
     print(write_outputs(outdir, di_name, rows, warnings, args))

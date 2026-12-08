@@ -14,7 +14,22 @@ For each region (``"us"``, ``"eu"``, ``"cn"``) a row gives:
 * ``price_index``      0-1, log scale within that region (0 = cheapest, 1 = most valuable)
 * ``price_index_common`` 0-1, one log scale shared by all three regions
 * ``obtainability``    0-1, 0 = easiest to obtain in that region, 1 = hardest
-                       (None if the element is not ranked)
+                       (None if the element is not ranked). It is the region's import
+                       reliance / 100 and nothing else: where the imports come from is not
+                       considered (U.S.: USGS MCS 2026; Europe: EU CRM study 2023; China:
+                       estimated from USGS production and UN Comtrade trade)
+
+and where those numbers come from (printed with rankings, see ``describe``):
+
+* ``form``                the form that is priced (e.g. carbon "As anthracite coal")
+* ``price_market``        whose market the price is ("United States", "No Europe price ...")
+* ``price_source``        the publication the price was taken from
+* ``import_reliance_pct`` import reliance used for the obtainability (%)
+* ``supply_basis``        commodity the import reliance refers to (e.g. "Coal (assumed domestic)")
+* ``obtainability_source`` the publication the import reliance was taken from
+
+``weight_factor`` turns obtainability and price into a weight on a produced mass:
+``(1 - w_obtain * obtainability) * (1 - w_price * price_index)``, with user weights in [0, 1].
 
 The data file is ``isotopia_py/data/element_economics.csv`` in this repository (no
 environment variable can point elsewhere); ``load(path)`` reads another copy only when a
@@ -30,6 +45,8 @@ from pathlib import Path
 from typing import Optional
 
 REGIONS = ("us", "eu", "cn")
+DEFAULT_REGION = "us"
+REGION_NAMES = {"us": "United States", "eu": "Europe (EU-27)", "cn": "China"}
 _DEFAULT = Path(__file__).resolve().parent / "data" / "element_economics.csv"
 
 
@@ -49,10 +66,62 @@ class Economics:
     price_index_common: Optional[float]
     obtainability: Optional[float]
     exact: bool  # False when an isotope wasn't listed and the natural-element row was used
+    form: str = ""
+    price_market: str = ""
+    price_source: str = ""
+    import_reliance_pct: Optional[float] = None
+    supply_basis: str = ""
+    obtainability_source: str = ""
 
     def cost_usd(self, mass_g: float) -> Optional[float]:
         """Material cost of ``mass_g`` grams at this price (None if unpriced)."""
         return None if self.price_usd_per_g is None else self.price_usd_per_g * mass_g
+
+    def describe(self, name: str | None = None) -> str:
+        """Short note on the price and obtainability used for this target and their sources."""
+        who = name or self.symbol
+        region = REGION_NAMES[self.region]
+        if self.price_usd_per_g is None:
+            price = "Price: none (not traded), price factor not applied"
+        else:
+            form = self.form if self.form and "see notes" not in self.form else "element / compound"
+            if form[:3].lower() == "as ":
+                form = form[3:]
+            price = (f"Price: {self.price_usd_per_g:.4g} USD/g, assumed form: {form} "
+                     f"({self.price_year}; {self.price_market or region}); index {self.price_index:.3f}; "
+                     f"source: {self.price_source or 'not given'}")
+            if not self.exact:
+                price += " (no isotope-specific price: natural-element price, enrichment cost not included)"
+        if self.obtainability is None:
+            obt = f"Obtainability: not ranked for {region} (no import-reliance data), factor not applied"
+        else:
+            obt = (f"Obtainability: {self.obtainability:.3f} = {self.import_reliance_pct:g}% import reliance "
+                   f"(supply basis: {self.supply_basis or self.symbol}); "
+                   f"source: {self.obtainability_source or 'not given'}")
+        return f"{who} [{region}]\n    {price}.\n    {obt}."
+
+    def weight_factor(self, w_obtain: float = 0.0, w_price: float = 0.0) -> float:
+        """Weight in [0, 1] on a produced mass: (1 - w_obtain * O) * (1 - w_price * P).
+
+        O = obtainability (0 most, 1 least obtainable), P = price index (0 cheapest,
+        1 most expensive). A missing value is not penalised (factor 1 for that term).
+        """
+        return weight_factor(self.obtainability, self.price_index, w_obtain, w_price)
+
+
+def weight_factor(obtainability: Optional[float], price_index: Optional[float],
+                  w_obtain: float = 0.0, w_price: float = 0.0) -> float:
+    """(1 - w_obtain * obtainability) * (1 - w_price * price_index); None terms count as 0.
+
+    ``w_obtain`` and ``w_price`` (each 0-1) say how much obtainability and price matter:
+    0 ignores that factor; 1 lets the least obtainable (or most expensive) target score 0.
+    """
+    for w in (w_obtain, w_price):
+        if not 0.0 <= w <= 1.0:
+            raise ValueError(f"weights must be between 0 and 1, got {w}")
+    o = obtainability or 0.0
+    p = price_index or 0.0
+    return (1.0 - w_obtain * o) * (1.0 - w_price * p)
 
 
 def _num(s: str) -> Optional[float]:
@@ -74,7 +143,7 @@ def load(path: Optional[str] = None) -> dict[tuple[int, int, int], dict]:
     return table
 
 
-def lookup(Z: int, A: int = 0, isomer: int = -1, region: str = "us",
+def lookup(Z: int, A: int = 0, isomer: int = -1, region: str = DEFAULT_REGION,
            path: Optional[str] = None) -> Economics:
     """Price and obtainability for target ``(Z, A, isomer)`` in ``region``.
 
@@ -102,10 +171,16 @@ def lookup(Z: int, A: int = 0, isomer: int = -1, region: str = "us",
         price_index_common=_num(row[f"price_index_common_{r}"]),
         obtainability=_num(row[f"obtainability_{r}"]),
         exact=exact,
+        form=row.get(f"form_{r}") or row.get("form_us") or "",
+        price_market=row.get(f"price_market_{r}", ""),
+        price_source=row.get(f"price_source_{r}", ""),
+        import_reliance_pct=_num(row.get(f"import_reliance_pct_{r}", "")),
+        supply_basis=row.get(f"supply_basis_{r}", ""),
+        obtainability_source=row.get(f"obtainability_source_{r}", ""),
     )
 
 
-def for_state(st, region: str = "us", path: Optional[str] = None) -> Economics:
+def for_state(st, region: str = DEFAULT_REGION, path: Optional[str] = None) -> Economics:
     """Economics of the target of a run ``State`` (natural element if Atarget <= 0)."""
     A = st.Atarget if st.Atarget and st.Atarget > 0 else 0
     return lookup(st.Ztarget, A, -1 if A == 0 else 0, region, path)

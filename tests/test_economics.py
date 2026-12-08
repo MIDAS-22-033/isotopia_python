@@ -32,3 +32,59 @@ def test_cost_and_bad_region():
     assert au.cost_usd(2.0) == pytest.approx(2.0 * au.price_usd_per_g)
     with pytest.raises(ValueError):
         E.lookup(79, region="mars")
+
+
+def test_obtainability_is_import_reliance_only():
+    """Obtainability = the region's import reliance / 100, nothing else."""
+    for region in E.REGIONS:
+        for Z in (6, 29, 31, 42, 79):
+            e = E.lookup(Z, region=region)
+            if e.obtainability is not None:
+                assert e.obtainability == pytest.approx(e.import_reliance_pct / 100)
+    assert E.lookup(31, region="us").obtainability == pytest.approx(1.0)   # Ga: 100% imported
+    assert E.lookup(31, region="cn").obtainability == pytest.approx(0.0)   # Ga: China net exporter
+
+
+def test_weight_factor():
+    assert E.weight_factor(0.8, 0.5, 0.0, 0.0) == 1.0
+    assert E.weight_factor(0.8, 0.5, 1.0, 0.0) == pytest.approx(0.2)
+    assert E.weight_factor(0.8, 0.5, 0.5, 1.0) == pytest.approx(0.6 * 0.5)
+    assert E.weight_factor(None, None, 1.0, 1.0) == 1.0      # missing data: not penalised
+    with pytest.raises(ValueError):
+        E.weight_factor(0.5, 0.5, 1.2, 0.0)
+
+
+def test_describe_names_form_and_sources():
+    c = E.lookup(6)                                          # default region: U.S.
+    assert c.region == E.DEFAULT_REGION == "us"
+    text = c.describe("C12")
+    assert "anthracite coal" in text and "United States" in text and "source:" in text
+    mo100 = E.lookup(42, 100, 0, "eu").describe("Mo100")
+    assert "Europe" in mo100 and "natural-element price" in mo100 and mo100.startswith("Mo100")
+
+
+# ---------------------------------------------------------------- input keywords
+
+def _deck(*extra):
+    from isotopia_py.inputdeck import checkkeyword, checkvalue, read_keywords, readinput
+    from isotopia_py.state import State
+    st = State()
+    readinput(st, ["projectile p", "element Ni", "mass 64", "Ebeam 15.", *extra])
+    checkkeyword(st)
+    read_keywords(st)
+    checkvalue(st)
+    return st
+
+
+def test_region_and_weight_keywords():
+    st = _deck()
+    assert (st.region, st.w_obtain, st.w_price, st.economics_given) == ("us", 0.0, 0.0, False)
+    st = _deck("region EU", "wobtain 0.6", "wprice 0.4")
+    assert (st.region, st.w_obtain, st.w_price, st.economics_given) == ("eu", 0.6, 0.4, True)
+
+
+@pytest.mark.parametrize("bad", ["region ru", "wobtain 1.5", "wprice -0.2"])
+def test_bad_region_or_weight_is_an_error(bad):
+    from isotopia_py.state import IsotopiaError
+    with pytest.raises(IsotopiaError):
+        _deck(bad)

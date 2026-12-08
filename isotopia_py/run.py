@@ -220,6 +220,8 @@ def run(lines: list[str], out: TextIO | None = None, outdir: str = ".",
         natural(st)
     if st.userpath:          # not in ISOTOPIA 2.23: tables taken from user.libs/ (crosspath y)
         output.user_library_out(st)
+    if st.economics_given:   # not in ISOTOPIA 2.23: target price / obtainability and weight
+        output.economics_out(st)
     if st.layers:
         layer_production(st, lines)
     return st

@@ -53,11 +53,10 @@ the tests use every one, and a missing package is an error, not a skipped test.
 | `scipy` | the matrix solver (`matrix.py`, matrix exponential) and the optimal-route script (step beam: matrix exponential and optimiser) |
 | `matplotlib` | figures (`isotopia_py/plots.py`, `scripts/plot_route.py`) |
 | `pillow` | the animated decay tree (`decay_tree.gif`); comes with matplotlib |
-| `openpyxl` | `--rarity` in the optimal-route script, which reads the team's price workbook (`.xlsx`) |
 | `pytest` | the tests |
 
 ```bash
-python -m pip install numpy scipy matplotlib pillow openpyxl pytest
+python -m pip install numpy scipy matplotlib pillow pytest
 ```
 
 On Windows use `py -m pip install ...`, so the packages go to the same Python that runs
@@ -190,6 +189,64 @@ Figures need a single-isotope target.
 
 Nuclides are keyed `(Z, A, isomer)` with isomer `-1` = total, `0` = ground state,
 `1` = first isomer, `2` = second.
+
+### Weighting by obtainability and price; choosing the region
+
+Produced masses can be weighted by how easy the target material is to obtain and how much
+it costs, in one of three regions:
+
+    weighted mass (score) = mass x (1 - w_obtain * O) x (1 - w_price * P)
+
+The region and the two weights are inputs, given the same way as every other input:
+
+| Input file keyword (`python -m isotopia_py`) | Route search option (`scripts/optimal_route_v4_step_beam.py`) | Meaning |
+|---|---|---|
+| `region us`, `region eu`, `region cn` | `--region us\|eu\|cn` | region whose prices and import reliance are used: United States (**default** when not given), Europe (EU-27), China |
+| `wobtain W` | `--w-obtain W` | weight 0-1 of obtainability O (default 0 = ignored) |
+| `wprice W` | `--w-price W` | weight 0-1 of the price index P (default 0 = ignored) |
+
+In an input file:
+
+```text
+projectile d
+element Ni
+mass 64
+Ebeam 16.2
+region eu
+wobtain 0.6
+wprice 0.4
+```
+
+The end of the main output then gives the target material's price, the form priced, its
+obtainability, their sources and the weight (a single run has one target, so every product's
+mass is scaled by the same weight). Without any of the three keywords the output is unchanged.
+
+For the route search, which ranks targets:
+
+```bash
+python scripts/optimal_route_v4_step_beam.py Cu64 -p p --de 1 --w-obtain 0.6 --w-price 0.4
+python scripts/optimal_route_v4_step_beam.py Cu64 -p p --de 1 --region eu --w-obtain 1
+```
+
+- **O, obtainability** = the region's import reliance / 100: 0 = all supply is domestic (or the
+  region is a net exporter), 1 = entirely imported. Only import reliance counts; where the imports
+  come from is not considered. U.S.: USGS Mineral Commodity Summaries 2026 (2025 data; uranium
+  EIA 2025). Europe: European Commission, Study on the Critical Raw Materials for the EU 2023.
+  China: estimated from USGS 2025 production and UN Comtrade 2025 trade (indicative).
+- **P, price index** = the region's price per gram on a log scale within that region: 0 = cheapest,
+  1 = most expensive.
+- With weight 1, the least obtainable (or most expensive) target scores 0; with weight 0 the
+  factor is ignored, so the two weights say whether price or obtainability matters more.
+  A target with no value (not traded, or not ranked) is not penalised for it, and this is stated.
+- `summary.txt` (and the screen) lists, for every element it ranks, the price and form assumed
+  (e.g. carbon as anthracite coal), the import reliance and commodity it refers to, the
+  publication each came from, and the resulting weight. `scan.csv` has `O_target`, `P_target`,
+  `econ_weight` and `score` columns.
+- Enriched isotopes without their own price row are priced as the natural element (the
+  enrichment cost is not included); the note says so.
+
+The data are `isotopia_py/data/element_economics.csv` (`isotopia_py/economics.py`), the
+"Pysotopia indices" sheet of the team workbook `Element_Prices_per_Gram_USD.xlsx`.
 
 ## Matrix solver
 
