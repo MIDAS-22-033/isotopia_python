@@ -1,14 +1,23 @@
 """Search for the optimal production route of a desired isotope (DI).
 
-For a DI with mass number A, the script runs isotopia_py for every candidate
-target with mass number A-5..A+5 and every beam energy on a linear grid. Each
+For a DI, the script runs isotopia_py for every ground-state target in the
+cross-section library and beam energies on a linear grid (default 1 MeV), found
+by a coarse scan plus halving (--search bracket, default) or by running every grid
+energy (--search full). Each
 route reports the mass of the DI produced (g) at end of irradiation and at end
 of cooling, and the initial mass production rate; routes are ranked by the
 --metric chosen (default: mass at end of cooling). Stable and radioactive DIs
 are handled the same way, because the masses come from ISOTOPIA's atom counts.
 
-    python scripts/optimal_route_v4_step_beam.py Tc99_m1 --projectile p --de 1 --thickness 0.05
+    python scripts/optimal_route_v4_step_beam.py Tc99_m1 --projectile p --thickness 0.05
+    python scripts/optimal_route_v4_step_beam.py Tc99_m1 -p p d --search full      # every 1 MeV point
     python scripts/optimal_route_v4_step_beam.py Cu64 -p p d --de 0.5 --exclude blacklist.txt --jobs 4
+
+Memoization (--cache DIR, default runs/cache; --no-cache to switch off): one
+ISOTOPIA run gives every residual product at once, so each run is saved and reused
+by later searches for any DI with the same projectile, target, energy, thickness
+and times (isotopia_py.run_cache). The first full sweep is slow; later ones read
+from the cache.
 
 The same search from an input file (README, Running): `python -m isotopia_py search.inp`, with
 `want Cu64` and no element or mass in the file (isotopia_py/searchinput.py builds these options).
@@ -37,10 +46,21 @@ A route is excluded if its target, or a parent that feeds the DI by decay in
 the ISOTOPIA model (same A, Z-1 beta- or Z+1 beta+), is on the list.
 Names: Tc99 (any state), Tc99_g (ground), Tc99_m1 / Tc99_m2 (isomers).
 
-Rarity weighting (--rarity WORKBOOK): each route's score is its mass metric times
-(1 + Delta)/2, with Delta = rarity(DI) - rarity(target) from the team's price /
-obtainability workbook (see `RarityIndex`). Routes whose target is rarer than the
-DI are kept but scored lower and flagged. --exclude is applied independently.
+Economic weighting (--region, --w-obtain, --w-price): each route's mass is weighted by
+the obtainability and price of its target material in the chosen region (us = United
+States, the default; eu = Europe; cn = China), from isotopia_py/data/element_economics.csv:
+
+    score = mass x (1 - w_obtain * O) x (1 - w_price * P)
+
+O = obtainability, the region's import reliance / 100 (0 = most obtainable, 1 = least);
+P = price index, log scale within the region (0 = cheapest, 1 = most expensive). The
+weights w_obtain and w_price (each 0-1, default 0 = not used) say how much each matters.
+The summary always lists, for every ranked target, the price and import reliance used,
+the form priced (e.g. carbon as anthracite coal) and their sources.
+
+    python scripts/optimal_route_v4_step_beam.py Cu64 -p p --de 1 --region eu --w-obtain 0.7 --w-price 0.3
+
+--exclude is applied independently of the weighting.
 
 Needs files/ and the cross-section library isotopia.libs/ inside this repository,
 exactly as for `isotopia_py.run`.
@@ -49,11 +69,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-import io
 import os
 import re
 import sys
-import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,13 +81,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from isotopia_py import economics  # noqa: E402
 from isotopia_py.constants import AVOGADRO, NUC, NUMTIME, PARA, PARMASS, PARSYM, PARZ, nuc  # noqa: E402
 from isotopia_py.fortran import endf_float  # noqa: E402
 from isotopia_py.inputdeck import machine, user_directory  # noqa: E402
-from isotopia_py.run import run  # noqa: E402
+from isotopia_py.run_cache import cached_run  # noqa: E402
 from isotopia_py.state import IsotopiaError, State  # noqa: E402
 
-MASS_WINDOW = 5          # targets have mass number A_DI - MASS_WINDOW .. A_DI + MASS_WINDOW
 ZDEPTH_DEFAULT = 10      # ISOTOPIA default Zdepth (manual Sec. 6.1); limits which Z it computes
 ADEPTH_DEFAULT = 20      # ISOTOPIA default Adepth (manual Sec. 6.1); limits which A it computes
 NEUTRON_MASS_U = PARMASS[1]   # u; neutron mass from isotopia_py.constants
@@ -137,13 +155,23 @@ def listed(Z: int, A: int, is_: int, entries: set[Nuclide]) -> Nuclide | None:
 
 @dataclass(frozen=True)
 class Target:
+    """Ground-state target; A = 0 is the natural element (ISOTOPIA 'mass 0').
+
+    in_window: the DI lies in ISOTOPIA's residual window for it (for a natural
+    element: for at least one of its isotopes).
+    """
     Z: int
     A: int
     stable: bool
+    in_window: bool = True
+
+    @property
+    def natural(self) -> bool:
+        return self.A == 0
 
     @property
     def name(self) -> str:
-        return nuclide_name(self.Z, self.A, None)
+        return f"{nuc(self.Z).strip()}_nat" if self.natural else nuclide_name(self.Z, self.A, None)
 
 
 def natural_masses(path: str, Z: int) -> set[int]:
@@ -158,66 +186,131 @@ def natural_masses(path: str, Z: int) -> set[int]:
     return masses
 
 
-def candidate_targets(di: Nuclide, k0: int, path: str, crosspath: str,
-                      include_radioactive: bool, warnings: list[str],
-                      userpath: str = "") -> list[Target]:
-    """Library targets with A_DI - 5 <= A <= A_DI + 5 whose ISOTOPIA window contains the DI.
+def in_residual_window(Z: int, A: int, k0: int, di: Nuclide) -> bool:
+    """True if ISOTOPIA computes the DI's (Z, A) for target (Z, A) and projectile k0.
 
-    ISOTOPIA computes residuals for Z from Zcomp + 1 down to Zcomp - Zdepth and
-    for A from Acomp down to Acomp - Adepth, with Zcomp = Ztarget + Zprojectile,
+    ISOTOPIA computes residuals for Z from Zcomp + 1 down to Zcomp - Zdepth and for
+    A from Acomp down to Acomp - Adepth, with Zcomp = Ztarget + Zprojectile,
     Acomp = Atarget + Aprojectile, Zdepth = min(10, Ztarget - 1) and
     Adepth = min(20, Atarget - 1) (manual Sec. 6.1, keywords Zdepth and Adepth).
+    """
+    Zcomp, Acomp = Z + PARZ[k0], A + PARA[k0]
+    return (Zcomp - min(ZDEPTH_DEFAULT, Z - 1) <= di[0] <= Zcomp + 1
+            and Acomp - min(ADEPTH_DEFAULT, A - 1) <= di[1] <= Acomp)
 
-    A reaction can raise the mass number by at most Aprojectile (capture of
-    the whole projectile), so a lighter target can only reach the DI if
-    Atarget + Aprojectile >= A_DI. Targets that fail either window cannot
-    produce the DI in the code; they are not run, and lighter targets
-    dropped this way are reported in `warnings`.
 
+def library_dirs(k0: int, crosspath: str, userpath: str = "") -> list[Path]:
+    """The projectile's folders in the default library and, if given, the user library."""
+    dirs = [Path(crosspath) / PARSYM[k0]] + ([Path(userpath) / PARSYM[k0]] if userpath else [])
+    return [d for d in dirs if d.is_dir()]
+
+
+def library_targets(k0: int, path: str, crosspath: str, include_radioactive: bool,
+                    warnings: list[str], userpath: str = "") -> list[Target]:
+    """Every ground-state target in the projectile's library folder.
+
+    Isomeric targets are skipped (the input deck cannot take them) and reported in
+    `warnings`; radioactive targets (no natural abundance) need include_radioactive.
     With a user library (`userpath`, user.libs/ for --crosspath) the targets of both
     libraries are candidates; each run then reads user tables first (crosspath y).
     """
-    Zdi, Adi, _ = di
-    libdirs = [d for d in (Path(crosspath) / PARSYM[k0], Path(userpath) / PARSYM[k0] if userpath else None)
-               if d is not None and d.is_dir()]
+    libdirs = library_dirs(k0, crosspath, userpath)
     if not libdirs:
         raise SystemExit(f"cross-section library not found: {Path(crosspath) / PARSYM[k0]}")
     pattern = re.compile(r"^([A-Z][a-z]?)(\d{3})(m|n)?$")
     symbols = [s.strip() for s in NUC]
-    targets = []
-    too_light: list[str] = []
+    targets, isomeric = [], []
     for entry in sorted(set().union(*(os.listdir(d) for d in libdirs))):
         m = pattern.match(entry)
         if not m or m.group(1) not in symbols:
             continue
-        Z, A = symbols.index(m.group(1)) + 1, int(m.group(2))
-        if abs(A - Adi) > MASS_WINDOW:
-            continue
         if m.group(3):
-            warnings.append(f"{PARSYM[k0]}: isomeric target {entry} skipped "
-                            "(isotopia_py input deck cannot take isomeric targets)")
+            isomeric.append(entry)
             continue
-        if (Z, A) == (Zdi, Adi) and di[2] in (0, None):
-            # The DI's own ground state as target: ISOTOPIA's inventory for it is the
-            # unreacted target (it only depletes), not production. An isomeric DI from
-            # its own ground state (e.g. Tc-99 -> Tc-99m by inelastic scattering) is kept.
-            warnings.append(f"{PARSYM[k0]}: target {entry} skipped (it is the DI itself)")
-            continue
-        Zcomp, Acomp = Z + PARZ[k0], A + PARA[k0]
-        if not Zcomp - min(ZDEPTH_DEFAULT, Z - 1) <= Zdi <= Zcomp + 1:
-            continue
-        if not Acomp - min(ADEPTH_DEFAULT, A - 1) <= Adi <= Acomp:
-            if Adi > Acomp:
-                too_light.append(entry)
-            continue
+        Z, A = symbols.index(m.group(1)) + 1, int(m.group(2))
         stable = A in natural_masses(path, Z)
-        if not stable and not include_radioactive:
-            continue
-        targets.append(Target(Z, A, stable))
-    if too_light:
-        warnings.append(f"{PARSYM[k0]}: {len(too_light)} lighter targets skipped, A + {PARA[k0]} < "
-                        f"{Adi} so they cannot reach the DI mass: {', '.join(too_light)}")
+        if stable or include_radioactive:
+            targets.append(Target(Z, A, stable))
+    if isomeric:
+        warnings.append(f"{PARSYM[k0]}: {len(isomeric)} isomeric targets skipped (isotopia_py input "
+                        f"deck cannot take isomeric targets): {', '.join(isomeric)}")
     return targets
+
+
+def candidate_targets(di: Nuclide, k0: int, path: str, crosspath: str,
+                      include_radioactive: bool, warnings: list[str],
+                      userpath: str = "") -> list[Target]:
+    """Every ground-state library target (library_targets), labelled for one DI.
+
+    Targets whose residual window (see in_residual_window) does not contain the DI
+    are still returned, with in_window=False: ISOTOPIA cannot produce the DI from
+    them, so in the energy scan they give zero DI by construction, not because a
+    cross section is zero. They are run so that the cache (isotopia_py.run_cache)
+    holds them for other DIs. The DI's own ground state is skipped (its inventory
+    is the unreacted target, not production).
+    """
+    Zdi, Adi, _ = di
+    targets = []
+    for t in library_targets(k0, path, crosspath, include_radioactive, warnings, userpath):
+        if (t.Z, t.A) == (Zdi, Adi) and di[2] in (0, None):
+            # An isomeric DI from its own ground state (e.g. Tc-99 -> Tc-99m by
+            # inelastic scattering) is a real route and is kept
+            warnings.append(f"{PARSYM[k0]}: target {nuc(t.Z).strip()}{t.A:03d} skipped (it is the DI itself)")
+            continue
+        targets.append(Target(t.Z, t.A, t.stable, in_residual_window(t.Z, t.A, k0, di)))
+    return targets
+
+
+def natural_targets(k0: int, path: str, crosspath: str, warnings: list[str],
+                    userpath: str = "") -> list[Target]:
+    """Natural elements ('mass 0') the projectile's library can run.
+
+    ISOTOPIA runs every isotope listed in files/abundance/zZZZ and weights the results
+    by abundance (natural.f90, kinetics.activities), so every listed isotope needs a
+    library folder. Elements missing one are skipped with a warning. Elements with a
+    single natural isotope are skipped too: their natural run is that isotope's run.
+    With `userpath` (--crosspath) a folder in either library counts.
+    """
+    libdirs = library_dirs(k0, crosspath, userpath)
+    targets, single, incomplete = [], [], []
+    for Z in range(1, len(NUC) + 1):
+        masses = sorted(natural_masses(path, Z))
+        if not masses:
+            continue
+        sym = nuc(Z).strip()
+        missing = [f"{sym}{A:03d}" for A in masses
+                   if not any((d / f"{sym}{A:03d}").is_dir() for d in libdirs)]
+        if missing:
+            incomplete.append(f"{sym} (no {', '.join(missing)})")
+        elif len(masses) == 1:
+            single.append(sym)
+        else:
+            targets.append(Target(Z, 0, True))
+    if incomplete:
+        warnings.append(f"{PARSYM[k0]}: natural targets skipped, isotopes missing from the library: "
+                        + "; ".join(incomplete))
+    if single:
+        warnings.append(f"{PARSYM[k0]}: natural targets of single-isotope elements are the isotope "
+                        f"targets themselves and are not run again: {', '.join(single)}")
+    return targets
+
+
+def natural_candidates(di: Nuclide, k0: int, path: str, crosspath: str,
+                       warnings: list[str], userpath: str = "") -> list[Target]:
+    """natural_targets() labelled for one DI (in_window if any isotope's window holds it).
+
+    An element whose natural isotopes include the DI's ground state is skipped: the
+    DI is then part of the target material, not a product.
+    """
+    out = []
+    for t in natural_targets(k0, path, crosspath, warnings, userpath):
+        masses = natural_masses(path, t.Z)
+        if t.Z == di[0] and di[1] in masses and di[2] in (0, None):
+            warnings.append(f"{PARSYM[k0]}: target {t.name} skipped (the DI is one of its isotopes)")
+            continue
+        window = any(in_residual_window(t.Z, A, k0, di) for A in masses)
+        out.append(Target(t.Z, 0, True, window))
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -251,169 +344,63 @@ def molar_mass(path: str, Z: int, A: int) -> float:
 
 
 # ----------------------------------------------------------------------------
-# Rarity index (team workbook Element_Prices_per_Gram_USD.xlsx)
+# Economic weighting: obtainability and price of the target in the chosen region
 # ----------------------------------------------------------------------------
 
-RARITY_BASES = ("price", "obtainability")
-_ISOTOPE_IN_TEXT = re.compile(r"-(\d{1,3})(m)?(?![\d%])")   # "Technetium-99m", "93% U-235"
+def target_economics(name: str, region: str) -> economics.Economics | None:
+    """Price and obtainability of target nuclide `name` (ground state) in `region`."""
+    try:
+        Z, A, _ = parse_nuclide(name)
+        return economics.lookup(Z, A, 0, region)
+    except (KeyError, ValueError):
+        return None
 
 
-def _num(v) -> float:
-    """Excel N(): numbers pass through, anything else (blank, text) is 0."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+def economic_weight(name: str, args, warnings: list[str]) -> tuple[float, float | None, float | None]:
+    """(weight, O, P) of target `name`: weight = (1 - w_obtain O)(1 - w_price P)."""
+    e = target_economics(name, args.region)
+    if e is None:
+        warnings.append(f"economics: no price or obtainability data for {name}; weight 1")
+        return 1.0, None, None
+    return e.weight_factor(args.w_obtain, args.w_price), e.obtainability, e.price_index
 
 
-def _isotope_from_text(text: str) -> tuple[int, int] | None:
-    """(A, I) named in a workbook label, e.g. 'Technetium-99m' -> (99, 1); None if absent."""
-    if "deuterium" in text.lower():
-        return 2, 0
-    m = _ISOTOPE_IN_TEXT.search(text)
-    return (int(m.group(1)), 1 if m.group(2) else 0) if m else None
-
-
-class RarityIndex:
-    """Rarity index in [0, 1] (0 = least rare) per nuclide, read from the team workbook.
-
-    The workbook stores formulas without cached values, so they are evaluated here
-    from the raw columns, exactly as written in the sheet:
-
-    price          'Price per gram' column I: (ln F - ln F_min) / (ln F_max - ln F_min),
-                   F = average market price (USD/g); min and max over every row with
-                   F > 0, isotope rows included.
-    obtainability  'US supply ranking' column E: H/100 * (W + (1 - W) * K/100), with
-                   H = import reliance used (%), K = China + Russia share (%), taken as
-                   min(100, China + Russia), or the sheet's assumed share when both are
-                   blank; W and the assumed share come from cells E3 and E4. Only rows
-                   7-85 are ranked (the sheet's own lookup range).
-
-    Lookup order, following the team's 'Rarity Index Structure' diagram, with every
-    fallback recorded as a flag: isotope-specific price row if one exists, else the
-    element row; if the chosen basis has no value, the other basis; if neither, 0.
-    Obtainability is defined per element in the workbook, so it never has an
-    isotope-level value and that is not flagged.
-    """
-
-    def __init__(self, path: str | os.PathLike):
-        try:
-            import openpyxl  # optional: only needed when --rarity is used
-        except ImportError:
-            raise SystemExit("--rarity needs openpyxl (pip install openpyxl)") from None
-        wb = openpyxl.load_workbook(path, data_only=False, read_only=True)
-
-        # Price sheet: columns located by header text, not position
-        rows = list(wb["Price per gram"].iter_rows(values_only=True))
-        h = {str(name).strip(): k for k, name in enumerate(rows[0]) if name}
-        cz, crow, cform = h["Z"], h["Row type"], h["Form / isotope priced"]
-        cprice, cregion = h["Average market price (USD per gram)"], h["Market / region of price"]
-        self.element_price: dict[int, tuple[float, str]] = {}
-        self.isotope_price: dict[tuple[int, int, int], tuple[float, str]] = {}
-        positive = []
-        for r in rows[1:]:
-            if not isinstance(r[cz], int) or _num(r[cprice]) <= 0:
-                continue
-            Z, price, region = r[cz], _num(r[cprice]), str(r[cregion])
-            positive.append(price)
-            kind = str(r[crow])
-            if kind.startswith("Element"):
-                self.element_price.setdefault(Z, (price, region))
-                if "main isotope" in kind:       # e.g. 'Element — main isotope (Pu-239)'
-                    iso = _isotope_from_text(kind)
-                    if iso:
-                        self.isotope_price[(Z, *iso)] = (price, region)
-            elif kind.startswith("Isotope variant"):
-                iso = _isotope_from_text(str(r[cform])) or _isotope_from_text(kind)
-                if iso:
-                    self.isotope_price[(Z, *iso)] = (price, region)
-        self._ln_min, self._ln_max = np.log(min(positive)), np.log(max(positive))
-
-        # Obtainability sheet: settings in E3/E4, header on row 6, ranked rows 7-85
-        ws = wb["US supply ranking"]
-        cells = list(ws.iter_rows(min_row=1, max_row=85, values_only=True))
-        W, assumed = _num(cells[2][4]), _num(cells[3][4])
-        hdr = {str(name).strip(): k for k, name in enumerate(cells[5]) if name}
-        ch = hdr["Import reliance used (%)"]
-        cchina, crussia = hdr["China share of imports (%)"], hdr["Russia share of imports (%)"]
-        self.obtainability: dict[int, float] = {}
-        for r in cells[6:85]:
-            if not isinstance(r[1], int) or not isinstance(r[ch], (int, float)):
-                continue
-            china, russia = r[cchina], r[crussia]
-            K = assumed * 100 if china is None and russia is None else min(100.0, _num(china) + _num(russia))
-            self.obtainability[r[1]] = r[ch] / 100 * (W + (1 - W) * K / 100)
-
-    def _price(self, Z: int, A: int, I: int, flags: list[str]) -> float | None:
-        name = nuclide_name(Z, A, I)
-        hit = self.isotope_price.get((Z, A, I))
-        if hit is None and Z in self.element_price:
-            hit = self.element_price[Z]
-            flags.append(f"{name}: element-level price used (no isotope row)")
-        if hit is None:
-            return None
-        price, region = hit
-        if not region.startswith("United States"):
-            flags.append(f"{name}: price is from '{region}', not the U.S. market")
-        return self.log_normalised(price)
-
-    def log_normalised(self, price: float) -> float:
-        """Sheet column I: price (USD/g) on a log scale between the sheet's min and max -> [0, 1]."""
-        return float((np.log(price) - self._ln_min) / (self._ln_max - self._ln_min))
-
-    def lookup(self, Z: int, A: int, I: int, basis: str) -> tuple[float, list[str]]:
-        """Rarity index (0-1) of nuclide (Z, A, I) on `basis`, plus fallback flags."""
-        flags: list[str] = []
-        name = nuclide_name(Z, A, I)
-        get = {"price": lambda: self._price(Z, A, I, flags),
-               "obtainability": lambda: self.obtainability.get(Z)}
-        other = RARITY_BASES[1 - RARITY_BASES.index(basis)]
-        value = get[basis]()
-        if value is None:
-            value = get[other]()
-            if value is not None:
-                flags.append(f"{name}: no {basis} value, used {other}")
-        if value is None:
-            flags.append(f"{name}: no price or obtainability value, assumed 0")
-            value = 0.0
-        return value, flags
-
-
-def apply_rarity(rows: list[dict], di: Nuclide, index: RarityIndex, basis: str, col: str,
-                 warnings: list[str]) -> None:
-    """Add rarity columns and score = row[col] * weight to every successful row (in place).
-
-    Rarity depends only on the target (P1, ground state) and the DI, so it is looked
-    up once per target; each fallback flag and each target rarer than the DI is
-    reported once in `warnings`.
-    """
-    r_di, di_flags = index.lookup(*di, basis)
-    warnings.extend(f"rarity: {f}" for f in di_flags)
-    per_target: dict[str, tuple[float, float, float, list[str]]] = {}
+def apply_economics(rows: list[dict], col: str, args, warnings: list[str]) -> None:
+    """Add O_target, P_target, econ_weight and score = row[col] x economic weight
+    to every successful row (in place). The weights depend only on the target."""
+    per_target: dict[str, tuple[float, float | None, float | None]] = {}
     for row in rows:
         if row["status"] != "ok" or row.get(col) is None:
             continue
         name = row["target"]
         if name not in per_target:
-            Z, A, _ = parse_nuclide(name)
-            r_t, flags = index.lookup(Z, A, 0, basis)
-            delta, weight = rarity_weight(r_t, r_di)
-            per_target[name] = (r_t, delta, weight, flags)
-            warnings.extend(f"rarity: {f}" for f in flags)
-            if delta < 0:
-                warnings.append(f"rarity: target {name} is rarer than the DI "
-                                f"(R = {r_t:.3f} vs {r_di:.3f}); kept with weight {weight:.3f}")
-        r_t, delta, weight, flags = per_target[name]
-        row.update(R_target=r_t, R_DI=r_di, delta_R=delta, rarity_weight=weight,
-                   score=row[col] * weight, rarity_flags="; ".join(di_flags + flags))
+            per_target[name] = economic_weight(name, args, warnings)
+        w, O, P = per_target[name]
+        row.update(O_target=O, P_target=P, econ_weight=w,
+                   score=row[col] * w)
 
 
-def rarity_weight(r_target: float, r_di: float) -> tuple[float, float]:
-    """Delta = R_DI - R_target in [-1, 1] and weight (1 + Delta) / 2 in [0, 1].
-
-    Delta < 0 means the starting material is rarer than the product; the route is
-    kept but its score is scaled down (weight 0 when the target is maximally rare
-    and the product is not rare at all).
-    """
-    delta = r_di - r_target
-    return delta, (1.0 + delta) / 2.0
+def economics_lines(targets, args) -> list[str]:
+    """The data note for every ranked target: price, form, import reliance and their sources."""
+    region = economics.REGION_NAMES[args.region]
+    out = [f"Target material data (region: {region}; weights: obtainability {args.w_obtain:g}, "
+           f"price {args.w_price:g}; score = mass x (1 - w_obtain O) x (1 - w_price P))"]
+    groups: dict[tuple, list[str]] = {}       # one note per element (or per isotope with its own row)
+    found: dict[tuple, economics.Economics | None] = {}
+    for name in dict.fromkeys(targets):
+        e = target_economics(name, args.region)
+        key = (name,) if e is None else (e.Z, e.A if e.exact else 0)
+        groups.setdefault(key, []).append(name)
+        found[key] = e
+    for key, names in groups.items():
+        e = found[key]
+        if e is None:
+            out.append(f"{names[0]} [{region}]\n    no price or obtainability data in element_economics.csv")
+            continue
+        label = (names[0] if e.exact and e.A else f"{e.symbol} (target{'s' if len(names) > 1 else ''} "
+                 f"{', '.join(names)})")
+        out.append(e.describe(label) + f"\n    Weight: {e.weight_factor(args.w_obtain, args.w_price):.3f}")
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -431,6 +418,7 @@ class RunSpec:
     lines: list[str]
     exclude: set[Nuclide] = field(default_factory=set)
     molar_mass: float = 0.0      # g/mol of the DI, from molar_mass()
+    cache_dir: str | None = None # run cache folder (isotopia_py.run_cache); None = no cache
 
 
 def di_key(st: State, di: Nuclide) -> tuple[int, int, int] | None:
@@ -460,6 +448,9 @@ def precursors(st: State, di: Nuclide) -> list[tuple[int, int, int]]:
 
 
 BEAM_STOPS = "beam stops in the target"
+OUTSIDE = "outside_window"
+OUTSIDE_NOTE = ("DI outside ISOTOPIA's residual window for this target (Zcomp+1..Zcomp-10, "
+                "Acomp..Acomp-20): zero by construction of the code, not a zero cross section")
 
 
 def stop_note(st: State) -> str:
@@ -492,7 +483,8 @@ def stopping_warnings(rows: list[dict]) -> list[str]:
     list of str
         Warnings, in the order the targets first appear.
     """
-    bethe = dict.fromkeys((r["projectile"], r["target"]) for r in rows if r.get("stopping") == "bethe")
+    bethe = dict.fromkeys((r["projectile"], r["target"]) for r in rows
+                          if r.get("stopping") == "bethe" and r.get("status") != OUTSIDE)
     return [f"{p}+{t}: no SRIM stopping table (SRIM covers H to U, Z = 1-92); Eback and Leff "
             "come from the Bethe-Bloch formula, which is not valid below the energy of "
             "its maximum (it depends on projectile and target), so runs where the beam would stop in the target fail"
@@ -507,15 +499,21 @@ def run_one(spec: RunSpec) -> dict:
            "m_rate": None, "m_rate_unit": rate_unit(spec.k0),
            "m_EOI_g": None, "m_EOC_g": None, "status": "ok", "note": ""}
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            st = run(spec.lines, out=io.StringIO(), outdir=tmp)
+        st = cached_run(spec.lines, spec.cache_dir)
     except (IsotopiaError, OSError, ValueError) as exc:
-        row.update(status="error", note=" ".join(str(exc).split()))
+        msg = " ".join(str(exc).split())
+        if not t.in_window:
+            row.update(status=OUTSIDE, note=f"{OUTSIDE_NOTE}; the run also failed: {msg}")
+        else:
+            row.update(status="error", note=msg)
         return row
     row["user_tables"] = sorted(st.user_tables)       # tables read from user.libs/ (not in scan.csv)
     if spec.k0 > 1:                                   # Eback solved by ISOTOPIA from the thickness
         row.update(Eback_MeV=float(st.Eback), Leff_cm=float(st.Leff), stopping=st.stopping_model,
                    note=stop_note(st))
+    if not t.in_window:                               # run only to fill the cache
+        row.update(status=OUTSIDE, note=OUTSIDE_NOTE)
+        return row
 
     # Exclusion: precursors that feed the DI in this run
     for pkey in precursors(st, spec.di):
@@ -530,20 +528,7 @@ def run_one(spec: RunSpec) -> dict:
                    note="no positive DI cross section between Eback and Ebeam for this target")
         return row
 
-    # Masses from ISOTOPIA's atom counts N_DI(t) (st.Niso, kinetics.equations):
-    # m = N * M / N_A. Atom counts exist for stable and radioactive nuclides alike.
-    N = st.Niso[key]
-    g_per_atom = spec.molar_mass / float(AVOGADRO)
-    i_eoc = NUMTIME if st.Tco > 0 else st.Ntime   # with Tcool = 0 there is no cooling grid
-    row["m_EOI_g"] = float(N[st.Ntime]) * g_per_atom
-    row["m_EOC_g"] = float(N[i_eoc]) * g_per_atom
-
-    # Initial mass production rate: slope of N over the first time step, the
-    # same finite difference ISOTOPIA uses for its activity yield (kinetics.activities),
-    # normalised the same way: per mA of beam (charged) or per g of target (n, g).
-    dt_h = float(st.Tgrid[1] - st.Tgrid[0]) / 3600.0
-    per = float(st.Ibeam) * 1e3 if spec.k0 > 1 else float(st.M_target)   # mA or g
-    row["m_rate"] = float(N[1] - N[0]) * g_per_atom / (per * dt_h)
+    row["m_rate"], row["m_EOI_g"], row["m_EOC_g"] = mass_outputs(st, key, spec.molar_mass)
     return row
 
 
@@ -559,6 +544,44 @@ def user_table_warnings(results: list[dict]) -> list[str]:
                  "of isotopia.libs/ (see user.libs/README.md)")]
     return [f"--crosspath: {len(used)} cross-section table(s) taken from user.libs/ instead of the "
             "default library; data from the two sources need not be consistent: " + ", ".join(used)]
+
+
+def eoc_index(st) -> int:
+    """Time index of end of cooling (with Tcool = 0 there is no cooling grid: EOI)."""
+    return NUMTIME if st.Tco > 0 else st.Ntime
+
+
+def mass_outputs(st, key: tuple[int, int, int], molar_mass: float) -> tuple[float, float, float]:
+    """Mass production rate and masses at EOI and end of cooling for one nuclide.
+
+    Masses come from ISOTOPIA's atom counts N(t) (st.Niso, kinetics.equations):
+    m = N M / N_A, which exist for stable and radioactive nuclides alike. The rate is
+    the slope of N over the first time step, the same finite difference ISOTOPIA uses
+    for its activity yield (kinetics.activities), normalised the same way: per mA of
+    beam for charged particles, per g of target for n and g.
+
+    Parameters
+    ----------
+    st : State or RunSnapshot
+        A finished run.
+    key : (Z, A, is)
+        ISOTOPIA nuclide key (is = -1 for a nuclide without isomers).
+    molar_mass : float
+        g/mol of the nuclide (molar_mass()).
+
+    Returns
+    -------
+    m_rate : float
+        g/(mA h) for charged particles, g/(g h) for n and g (rate_unit()).
+    m_EOI, m_EOC : float
+        g at end of irradiation and end of cooling.
+    """
+    N = st.Niso[key]
+    g_per_atom = molar_mass / float(AVOGADRO)
+    dt_h = float(st.Tgrid[1] - st.Tgrid[0]) / 3600.0
+    per = float(st.Ibeam) * 1e3 if st.k0 > 1 else float(st.M_target)   # mA or g
+    return (float(N[1] - N[0]) * g_per_atom / (per * dt_h),
+            float(N[st.Ntime]) * g_per_atom, float(N[eoc_index(st)]) * g_per_atom)
 
 
 def rate_unit(k0: int) -> str:
@@ -615,6 +638,122 @@ def build_specs(di: Nuclide, k0: int, targets: list[Target], grid: np.ndarray,
         warnings.append("g: bremsstrahlung spectra exist only for integer 1-200 MeV; "
                         "grid reduced to distinct integer energies >= 1 MeV")
     return specs, skipped
+
+
+# ----------------------------------------------------------------------------
+# Energy search per route: every grid energy (--search full) or a coarse scan
+# followed by halving (--search bracket)
+#
+# Bracket search, per route (projectile + target), on the fine grid (--de):
+#   1. Coarse pass: every k-th grid energy, k = --coarse / --de (default 5 points,
+#      i.e. 5 MeV), plus the last one. The best coarse point c is kept.
+#   2. Halving: on the fine points c-k+1 .. c+k-1, compare two neighbours m, m+1
+#      at the middle and keep the half that rises (binary search on the slope), so
+#      the interval halves each round until one energy is left.
+#   3. The route's result is the best of every energy evaluated.
+# Rounds are run for all routes at once, so --jobs parallelises across routes.
+# Halving assumes one peak between the coarse neighbours; yield curves with
+# several peaks or a narrow peak between coarse points can be missed. Replayed on
+# 1517 full 1 MeV curves (p, d, a on Mo98, Mo100, Cu65, Ga69, 1-100 MeV), the
+# 5 MeV bracket found the exact best energy for 98% of routes, with about a
+# quarter of the runs of a full scan; --search full is the check.
+# ----------------------------------------------------------------------------
+
+def metric_value(row: dict, col: str) -> float:
+    """The row's ranking value (0 when nothing usable was produced)."""
+    v = row.get(col)
+    return float(v) if row.get("status") == "ok" and v is not None and v > 0 else 0.0
+
+
+def search_routes(specs: list[RunSpec], args, warnings: list[str]) -> list[dict]:
+    """Rows for every evaluated (route, energy): all of them (full) or the bracket search's."""
+    pool = ProcessPoolExecutor(args.jobs) if args.jobs > 1 else None
+
+    def evaluate(batch: list[RunSpec]) -> list[dict]:
+        return list(pool.map(run_one, batch, chunksize=4)) if pool else [run_one(x) for x in batch]
+
+    try:
+        if args.search == "full":
+            return evaluate(specs)
+        return _bracket(specs, args, evaluate, warnings)
+    finally:
+        if pool:
+            pool.shutdown()
+
+
+def _bracket(specs: list[RunSpec], args, evaluate, warnings: list[str]) -> list[dict]:
+    """Coarse scan plus halving for every route (see the block comment above)."""
+    col = METRICS[args.metric][0]
+    routes: dict[tuple, list[RunSpec]] = {}
+    for spec in specs:
+        routes.setdefault((spec.k0, spec.target), []).append(spec)
+    rows, todo = [], {}
+    skipped = 0
+    for key, group in routes.items():
+        if not key[1].in_window:                      # cannot produce the DI: not run here
+            spec = group[0]
+            rows.append({"projectile": PARSYM[spec.k0], "target": spec.target.name,
+                         "stable": spec.target.stable, "Ebeam_MeV": None, "status": OUTSIDE,
+                         "m_rate_unit": rate_unit(spec.k0),
+                         "note": OUTSIDE_NOTE + " (not run with --search bracket)"})
+            skipped += 1
+            continue
+        group.sort(key=lambda x: -1.0 if x.ebeam is None else x.ebeam)
+        todo[key] = group
+    if skipped:
+        warnings.append(f"--search bracket: {skipped} routes outside the DI's residual window were not run "
+                        "(--search full runs them to fill the cache)")
+
+    # Phase 1: coarse points of every route
+    done: dict[tuple, dict[int, dict]] = {key: {} for key in todo}
+    step: dict[tuple, int] = {}
+    need = []
+    for key, group in todo.items():
+        n = len(group)
+        spacing = (group[-1].ebeam - group[0].ebeam) / (n - 1) if n > 1 and group[0].ebeam is not None else 1.0
+        k = step[key] = max(1, round(args.coarse / spacing))
+        need += [(key, i) for i in sorted(set(range(0, n, k)) | {n - 1})]
+    _run_indices(need, todo, done, evaluate)
+
+    # Phase 2: halving around each route's best coarse point
+    bounds = {}
+    for key, group in todo.items():
+        c = max(sorted(done[key]), key=lambda i: metric_value(done[key][i], col))
+        k = step[key]
+        bounds[key] = [max(0, c - k + 1), min(len(group) - 1, c + k - 1)]
+    while True:
+        need = []
+        for key, (lo, hi) in bounds.items():
+            if lo < hi:
+                mid = (lo + hi) // 2
+                need += [(key, i) for i in (mid, mid + 1) if i not in done[key]]
+        if not need and all(lo >= hi for lo, hi in bounds.values()):
+            break
+        _run_indices(need, todo, done, evaluate)
+        for key, b in bounds.items():
+            lo, hi = b
+            if lo < hi:
+                mid = (lo + hi) // 2
+                a, c = (metric_value(done[key][i], col) for i in (mid, mid + 1))
+                if c > a or a == c == 0.0:            # rising, or still below threshold: go up
+                    b[0] = mid + 1
+                else:
+                    b[1] = mid
+    evaluated = sum(len(d) for d in done.values())
+    full = sum(len(g) for g in todo.values())
+    warnings.append(f"--search bracket: {evaluated} runs instead of {full} for every grid energy; the "
+                    f"energies were chosen for '{args.metric}', so the other metrics' best energies come "
+                    "from the evaluated points only (--search full checks)")
+    for key in todo:
+        rows += [done[key][i] for i in sorted(done[key])]
+    return rows
+
+
+def _run_indices(need: list[tuple], todo: dict, done: dict, evaluate) -> None:
+    """Run the (route, grid index) pairs in one parallel batch and store the rows."""
+    if need:
+        for (key, i), row in zip(need, evaluate([todo[key][i] for key, i in need])):
+            done[key][i] = row
 
 
 # ----------------------------------------------------------------------------
@@ -892,10 +1031,9 @@ def run_rates(spec: RunSpec) -> dict:
     out = {"projectile": PARSYM[spec.k0], "target": t.name, "Ebeam": spec.ebeam, "Eback": spec.eback,
            "stopping": None, "status": "ok", "note": ""}
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            # Only the target's production rates are used (StepProblem has no product
-            # hits yet), so the run's double-hit inventories would be computed for nothing
-            st = run(spec.lines + ["hits n"], out=io.StringIO(), outdir=tmp)
+        # Only the target's production rates are used (StepProblem has no product
+        # hits yet), so the run's double-hit inventories would be computed for nothing
+        st = cached_run(spec.lines + ["hits n"], spec.cache_dir)
     except (IsotopiaError, OSError, ValueError) as exc:
         out.update(status="error", note=" ".join(str(exc).split()))
         return out
@@ -926,10 +1064,6 @@ def run_step_search(args, di: StateKey, di_name: str, M_di: float, specs: list[R
     if args.crosspath:
         warnings.extend(user_table_warnings(results))
     decay = DecayLibrary(path)
-    rarity = RarityIndex(args.rarity) if args.rarity else None
-    r_di = rarity.lookup(*di, args.rarity_basis) if rarity else None
-    if r_di:
-        warnings.extend(f"rarity: {f}" for f in r_di[1])
     pick = "eoc" if args.metric == "eoc" else "eoi"
     g_per_atom = M_di / float(AVOGADRO)
     results_rows = []
@@ -962,13 +1096,7 @@ def run_step_search(args, di: StateKey, di_name: str, M_di: float, specs: list[R
                            decay_matrix(nodes, decay), N_T0, runs[0]["t_irr"],
                            runs[0]["t_cool"], idx[di])
         best = optimise_steps(prob, args.steps, pick, seed=args.seed)
-        weight = 1.0
-        if rarity:
-            r_t, flags = rarity.lookup(*target, args.rarity_basis)
-            warnings.extend(f"rarity: {f}" for f in flags)
-            delta, weight = rarity_weight(r_t, r_di[0])
-            if delta < 0:
-                warnings.append(f"rarity: target {tname} is rarer than the DI; kept with weight {weight:.3f}")
+        weight, _, _ = economic_weight(tname, args, warnings)
         row.update(chain=", ".join(nuclide_name(*s) for s in nodes[1:]),
                    m_const_g=best["constant"]["atoms"] * g_per_atom, E_const=best["constant"]["E"],
                    m_step_g=best["atoms"] * g_per_atom, schedule=best, weight=weight,
@@ -986,7 +1114,7 @@ def write_step_outputs(args, di_name: str, rows: list[dict], warnings: list[str]
     with open(outdir / "steps.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["projectile", "target", "step", "E_MeV", "start_s", "duration_s",
-                    "m_step_g", "m_const_g", "E_const_MeV", "rarity_weight", "score", "chain"])
+                    "m_step_g", "m_const_g", "E_const_MeV", "weight", "score", "chain"])
         for r in ok:
             s = r["schedule"]
             for k, (E, t0, dt) in enumerate(zip(s["energies"], s["starts"], s["durations"]), 1):
@@ -999,21 +1127,21 @@ def write_step_outputs(args, di_name: str, rows: list[dict], warnings: list[str]
                 f"Tirrad: {args.tirrad}   Tcool: {args.tcool}")
     out = [f"Step-beam optimisation for {di_name}: {args.steps} energy steps", settings,
            *([USER_XS_LINE] if args.crosspath else []),
-           f"Objective: DI mass at {when}" + (f" x rarity weight ({args.rarity_basis})" if args.rarity else ""),
-           "", STEP_ASSUMPTIONS]
+           f"Objective: DI mass at {when} x economic weight ({economics.REGION_NAMES[args.region]})",
+           "", STEP_ASSUMPTIONS, *economics_lines([r["target"] for r in ok], args), ""]
     for r in ok:
         s = r["schedule"]
         gain = r["m_step_g"] / r["m_const_g"] - 1 if r["m_const_g"] > 0 else 0.0
         out.append(f"{r['projectile']}+{r['target']}: m = {r['m_step_g']:.4e} g with steps vs "
-                   f"{r['m_const_g']:.4e} g at the best constant {r['E_const']:.3g} MeV ({gain:+.2%})"
-                   + (f", rarity weight {r['weight']:.3f}" if args.rarity else ""))
+                   f"{r['m_const_g']:.4e} g at the best constant {r['E_const']:.3g} MeV ({gain:+.2%}), "
+                   f"weight {r['weight']:.3f}, score {r['score']:.4e}")
         for k, (E, t0, dt) in enumerate(zip(s["energies"], s["starts"], s["durations"]), 1):
             out.append(f"    step {k}: {E:8.3f} MeV  from t = {t0 / 3600:9.3f} h  for {dt / 3600:9.3f} h")
         out.append(f"    chain feeding the DI: {r['chain']}")
     if ok:
         r = ok[0]
         out += ["", (f"OPTIMAL: {r['target']}({r['projectile']},x){di_name} with {args.steps} steps, "
-                     f"m = {r['m_step_g']:.4e} g")]
+                     f"m = {r['m_step_g']:.4e} g, weight = {r['weight']:.3f}")]
     else:
         out += ["", "OPTIMAL: none - no route produced the DI"]
     for r in rows:
@@ -1067,7 +1195,7 @@ def library_emin(crosspath: str, k0: int, t: Target, userpath: str = "") -> floa
 
 CSV_FIELDS = ["projectile", "target", "stable", "Ebeam_MeV", "Eback_MeV", "Leff_cm", "stopping",
               "m_rate", "m_rate_unit", "m_EOI_g", "m_EOC_g",
-              "R_target", "R_DI", "delta_R", "rarity_weight", "score", "rarity_flags", "status", "note"]
+              "O_target", "P_target", "econ_weight", "score", "status", "note"]
 
 # Ranking options: --metric name -> (CSV column, description)
 METRICS = {
@@ -1089,13 +1217,26 @@ Assumptions and limitations
 - The mass rate is per mA h of beam for charged particles; for neutrons and
   photons ISOTOPIA normalises per gram of target, so rates are not comparable
   across those groups.
-- Targets: mass number A_DI-5..A_DI+5, ground state, with a cross-section library;
-  only Z and A inside ISOTOPIA's residual window (Zcomp+1 .. Zcomp-Zdepth,
-  Acomp .. Acomp-Adepth); lighter targets need A + A_projectile >= A_DI.
+- Targets: every ground-state target in the cross-section library (radioactive
+  ones only with --include-radioactive). ISOTOPIA computes residuals only for
+  Z = Zcomp+1 .. Zcomp-10 and A = Acomp .. Acomp-20 (reacinitial.f90), so targets
+  whose window misses the DI give zero by construction; they are run to fill the
+  cache, listed as 'outside_window' and never ranked.
+- --natural adds natural-element targets (e.g. Mo_nat): one ISOTOPIA 'mass 0' run,
+  which runs every isotope of files/abundance/zZZZ with one shared material (the
+  abundance-weighted molar mass sets the atom density, so all isotopes see the
+  same Eback and target atoms) and weights the results by abundance (natural.f90).
+  Elements with an isotope missing from the library, or with a single isotope,
+  are skipped (listed under Warnings).
+- Runs are memoized (isotopia_py.run_cache): a run is reused when its input
+  lines, data folders and isotopia_py source are unchanged. The cache does not
+  notice edits to the data files themselves; delete it after updating them.
 - Charged particles: the thickness is passed to ISOTOPIA ('thickness' keyword),
   which solves Eback with its own stopping-power model: SRIM tables where they
   exist (p, d, t, h, a in H to U, Z = 1-92), otherwise Bethe-Bloch
-  (isotopia_py.rates._setup_target), and the 25 degC density table. The model
+  (isotopia_py.rates._setup_target), and the 25 degC density table, scaled for
+  an enriched target to rho_nat * A / M_nat (same atoms per cm3 as the natural
+  element; isotopia_py.run._enriched_density). The model
   used is in the 'stopping' column, and every target on Bethe-Bloch is listed
   under Warnings. Eback_MeV and Leff_cm are ISOTOPIA's values. If the beam stops
   in the target, SRIM runs set Eback to the lowest table energy and irradiate
@@ -1111,11 +1252,13 @@ Assumptions and limitations
 - Exclusion checks the target and the one-step decay precursors ISOTOPIA models;
   longer chains are not tracked by the code.
 - Radiotoxicity and processing time are not part of the ranking yet.
-- Rarity (only with --rarity): index from the team workbook, U.S. market prices
-  (log-normalised over the whole sheet) or U.S. obtainability; region selection is
-  not possible because the workbook holds one value per element. Element prices
-  stand in for isotopes without their own row, so enriched targets (e.g. Mo-100)
-  are scored as the natural element and their rarity is underestimated.
+- Economic weight: score = mass x (1 - w_obtain O) x (1 - w_price P) for the target
+  material in the chosen region (--region, default us), O = import reliance / 100
+  (supplier countries not considered), P = price index (log scale within the region).
+  Data: isotopia_py/data/element_economics.csv, from the team workbook
+  Element_Prices_per_Gram_USD.xlsx. A missing O or P is not penalised. Element prices
+  stand in for isotopes without their own row, so enriched targets (e.g. Mo-100) are
+  priced as the natural element (enrichment cost not included).
 """
 
 
@@ -1162,30 +1305,33 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
            *([USER_XS_LINE] if args.crosspath else []), f"Ranked by: {desc}", "", ASSUMPTIONS]
 
     # Best energy per (projectile, target) under the chosen metric, then rank the routes.
-    # The rarity weight is the same for every energy of a route, so it changes the
+    # The economic weight is the same for every energy of a route, so it changes the
     # order of routes but never which energy is best for a route.
     best = best_per_route(ok, col)
-    key = "score" if args.rarity else col
+    for r in best.values():
+        r["score"] = r[col] * r.get("econ_weight", 1.0)
+    key = "score"
     ranked = sorted(best.values(), key=lambda r: r[key], reverse=True)
-    if args.rarity:
-        desc = f"{desc} x rarity weight ({args.rarity_basis})"
+    desc = f"{desc} x economic weight ({economics.REGION_NAMES[args.region]})"
+    out += economics_lines([r["target"] for r in ranked], args) + [""]
     out.append(f"Best energy per route (ranked by {desc})")
     out.append(f"{'proj':>4} {'target':>8} {'stable':>6} {'Ebeam':>9} {'Eback':>9} "
                f"{'rate':>11} {'rate unit':>10} {'m_EOI [g]':>11} {'m_EOC [g]':>11}"
-               + (f" {'R_tgt':>6} {'dR':>6} {'weight':>6} {'score':>11}" if args.rarity else ""))
+               + f" {'O':>6} {'P':>6} {'econ_w':>6} {'score':>11}")
     for r in ranked:
         line = (f"{r['projectile']:>4} {r['target']:>8} {'yes' if r['stable'] else 'no':>6} "
                 f"{_fmt(r['Ebeam_MeV']):>9} {_fmt(r['Eback_MeV']):>9} "
                 f"{r['m_rate']:11.4e} {r['m_rate_unit']:>10} {r['m_EOI_g']:11.4e} {r['m_EOC_g']:11.4e}")
-        if args.rarity:
-            line += (f" {r['R_target']:6.3f} {r['delta_R']:+6.3f} {r['rarity_weight']:6.3f} {r['score']:11.4e}"
-                     + ("  <- target rarer than DI" if r["delta_R"] < 0 else ""))
+        O, P = r.get("O_target"), r.get("P_target")
+        line += (f" {'-' if O is None else f'{O:.3f}':>6} {'-' if P is None else f'{P:.3f}':>6}"
+                 f" {r.get('econ_weight', 1.0):6.3f} {r['score']:11.4e}")
         out.append(line)
     out.append("")
     if ranked and ranked[0][key] > 0:
         r = ranked[0]
-        extra = f", rarity weight = {r['rarity_weight']:.3f}" if args.rarity else ""
-        out.append(f"OPTIMAL ({args.metric}{' + rarity' if args.rarity else ''}): {_route(r, di_name)}, "
+        extra = f", economic weight = {r.get('econ_weight', 1.0):.3f}, score = {r['score']:.4e}"
+        econ = f" + economics {args.region}" if args.w_obtain or args.w_price else ""
+        out.append(f"OPTIMAL ({args.metric}{econ}): {_route(r, di_name)}, "
                    f"m_EOC = {r['m_EOC_g']:.4e} g, rate = {r['m_rate']:.4e} {r['m_rate_unit']}{extra}")
     else:
         out.append("OPTIMAL: none - no route produced the DI")
@@ -1280,7 +1426,12 @@ def parse_args(argv=None):
                     help="projectile(s): g n p d t h a")
     ap.add_argument("--emin", type=float, default=0.001, help="lowest beam energy [MeV] (default 0.001)")
     ap.add_argument("--emax", type=float, default=200.0, help="highest beam energy [MeV] (default 200)")
-    ap.add_argument("--de", type=float, required=True, help="energy step [MeV]")
+    ap.add_argument("--de", type=float, default=1.0, help="energy step of the grid [MeV] (default 1)")
+    ap.add_argument("--search", choices=("bracket", "full"), default="bracket",
+                    help="bracket (default): coarse scan every --coarse MeV, then halving to --de; "
+                         "full: every grid energy")
+    ap.add_argument("--coarse", type=float, default=5.0,
+                    help="coarse step of the bracket search [MeV] (default 5)")
     ap.add_argument("--thickness", type=float, default=0.05,
                     help="target thickness [cm] (default 0.05, the ISOTOPIA default)")
     ap.add_argument("--ibeam", type=float, default=1.0, help="beam current [mA] (default 1)")
@@ -1293,10 +1444,13 @@ def parse_args(argv=None):
     ap.add_argument("--metric", choices=list(METRICS), default="eoc",
                     help="ranking: eoc = DI mass at end of cooling (default), eoi = DI mass at "
                          "end of irradiation, rate = initial mass production rate")
-    ap.add_argument("--rarity", default=None, metavar="WORKBOOK",
-                    help="weight the ranking by rarity from the team price/obtainability workbook (.xlsx)")
-    ap.add_argument("--rarity-basis", choices=RARITY_BASES, default="price",
-                    help="rarity basis (default price); the other basis is the fallback")
+    ap.add_argument("--region", choices=economics.REGIONS, default=economics.DEFAULT_REGION,
+                    help="region whose prices and import reliance are used: us (United States, "
+                         "default), eu (Europe), cn (China)")
+    ap.add_argument("--w-obtain", type=float, default=0.0, metavar="W",
+                    help="weight 0-1 of obtainability (import reliance) in the score (default 0)")
+    ap.add_argument("--w-price", type=float, default=0.0, metavar="W",
+                    help="weight 0-1 of the price index in the score (default 0)")
     ap.add_argument("--steps", type=int, default=None, metavar="N",
                     help="optimise a step-function beam with N energy steps (charged particles only); "
                          "uses full decay chains and a time-dependent solver")
@@ -1307,13 +1461,27 @@ def parse_args(argv=None):
     ap.add_argument("--out", default=None, help="output directory (default runs/optimal_route/<DI>)")
     ap.add_argument("--no-plot", action="store_true",
                     help="draw no figures of the ranked routes (plots/ is not written)")
+    ap.add_argument("--cache", default=str(ROOT / "runs" / "cache"),
+                    help="folder of saved ISOTOPIA runs, reused for any DI (default runs/cache)")
+    ap.add_argument("--no-cache", action="store_true", help="run every case afresh and save nothing")
+    ap.add_argument("--natural", action="store_true",
+                    help="also rank natural-abundance targets (ISOTOPIA 'mass 0' runs, cached), e.g. Mo_nat")
     args = ap.parse_args(argv)
     if not 0 < args.emin < args.emax <= 200.0:
         ap.error("need 0 < emin < emax <= 200 MeV (library upper limit)")
     if args.de <= 0 or args.thickness <= 0:
         ap.error("--de and --thickness must be positive")
+    for name in ("w_obtain", "w_price"):
+        if not 0.0 <= getattr(args, name) <= 1.0:
+            ap.error(f"--{name.replace('_', '-')} must be between 0 and 1")
     if args.steps is not None and (args.steps < 1 or args.metric == "rate"):
         ap.error("--steps needs N >= 1 and --metric eoc or eoi")
+    if args.coarse < args.de:
+        ap.error("--coarse must be at least --de")
+    if args.steps is not None:
+        args.search = "full"          # the step search interpolates rates over the whole grid
+    if args.steps is not None and args.natural:
+        ap.error("--natural is not available with --steps (the step search reads one isotope's rates)")
     return args
 
 
@@ -1357,11 +1525,19 @@ def main(argv=None) -> int:
         k0 = PARSYM.index(p)
         targets = candidate_targets(di, k0, paths.path, paths.crosspath,
                                     args.include_radioactive, warnings, userpath)
-        if not targets:
-            where = f"{paths.crosspath}{p}/" + (f" or {userpath}{p}/" if userpath else "")
-            warnings.append(f"{p}: no candidate targets with A = {di[1] - MASS_WINDOW}..{di[1] + MASS_WINDOW} "
-                            f"in {where}")
+        if args.natural:
+            targets += natural_candidates(di, k0, paths.path, paths.crosspath, warnings, userpath)
+        where = f"{paths.crosspath}{p}/" + (f" or {userpath}{p}/" if userpath else "")
+        outside = [t.name for t in targets if not t.in_window]
+        if outside and args.steps is None:
+            warnings.append(f"{p}: {len(outside)} of {len(targets)} targets cannot produce the DI in ISOTOPIA "
+                            "(DI outside their residual window); they are run only to fill the cache and "
+                            f"appear as '{OUTSIDE}' in scan.csv")
+        if len(outside) == len(targets):
+            warnings.append(f"{p}: no library target in {where} has the DI in its residual window")
         for t in targets:
+            if not t.in_window:
+                continue
             emin_lib = library_emin(paths.crosspath, k0, t, userpath)
             if emin_lib is not None and k0 != 1 and args.emin < emin_lib:
                 warnings.append(f"{p}+{t.name}: library cross sections start at {emin_lib:g} MeV; "
@@ -1369,26 +1545,23 @@ def main(argv=None) -> int:
         s, skipped = build_specs(di, k0, targets, grid, args, exclude, warnings)
         for spec in s:
             spec.molar_mass = M_di
+            spec.cache_dir = None if args.no_cache else args.cache
         specs += s
         rows += skipped
 
-    print(f"{di_name}: {len(specs)} runs on {len({(s.k0, s.target) for s in specs})} routes", file=sys.stderr)
+    print(f"{di_name}: {len(specs)} runs on {len({(s.k0, s.target) for s in specs})} routes "
+          f"(cache: {'off' if args.no_cache else args.cache})", file=sys.stderr)
     if args.steps is not None:
         print(run_step_search(args, di, di_name, M_di, specs, exclude, warnings, paths.path))
         return 0
-    if args.jobs > 1:
-        with ProcessPoolExecutor(args.jobs) as pool:
-            rows += list(pool.map(run_one, specs, chunksize=8))
-    else:
-        rows += [run_one(s) for s in specs]
+    rows += search_routes(specs, args, warnings)
     for r in rows:
         if r["status"] == "error" or r.get("note", "").startswith(BEAM_STOPS):
             warnings.append(f"{r['projectile']}+{r['target']} at {r.get('Ebeam_MeV')} MeV: {r['note']}")
     warnings.extend(stopping_warnings(rows))
     if args.crosspath:
         warnings.extend(user_table_warnings(rows))
-    if args.rarity:
-        apply_rarity(rows, di, RarityIndex(args.rarity), args.rarity_basis, METRICS[args.metric][0], warnings)
+    apply_economics(rows, METRICS[args.metric][0], args, warnings)
 
     outdir = Path(args.out) if args.out else ROOT / "runs" / "optimal_route" / di_name
     print(write_outputs(outdir, di_name, rows, warnings, args))

@@ -22,6 +22,10 @@ opt = importlib.util.module_from_spec(_spec)
 sys.modules["optimal_route"] = opt          # dataclasses need the module registered
 _spec.loader.exec_module(opt)
 
+from isotopia_py import (
+    run_cache,
+)
+from isotopia_py.run import run
 
 # ---------------------------------------------------------------- names and lists
 
@@ -61,21 +65,25 @@ def test_energy_grid():
     assert opt.energy_grid(1.0, 3.0, 0.5).tolist() == [1.0, 1.5, 2.0, 2.5, 3.0]
 
 
-def test_candidate_targets_mass_window(tmp_path):
-    """Targets span A-5..A+5; lighter ones that cannot reach A_DI (A + 1 < A_DI
-    for protons) are skipped with a warning, isomeric targets are skipped."""
+def test_candidate_targets_whole_library(tmp_path):
+    """Every ground-state library target is returned; in_window marks whether the DI is
+    in ISOTOPIA's residual window. Isomeric targets and the DI itself are skipped."""
     lib = tmp_path / "libs"
-    for name in ("Mo094", "Mo098", "Mo100", "Ru104", "Ru105", "Tc099m"):
+    for name in ("Mo094", "Mo098", "Mo100", "Ru104", "Ru105", "Tc099m", "Au197", "C012"):
         (lib / "p" / name).mkdir(parents=True)
     ab = tmp_path / "code" / "files" / "abundance"
     ab.mkdir(parents=True)
     (ab / "z042").write_text("".join(f"{42:4d}{a:4d}{10.0:11.6f}\n" for a in (94, 98, 100)))
     (ab / "z044").write_text(f"{44:4d}{104:4d}{10.0:11.6f}\n")
+    (ab / "z079").write_text(f"{79:4d}{197:4d}{100.0:11.6f}\n")
+    (ab / "z006").write_text(f"{6:4d}{12:4d}{98.9:11.6f}\n")
     warnings: list[str] = []
     targets = opt.candidate_targets((43, 99, 1), 2, str(tmp_path / "code"), str(lib), False, warnings)
-    assert [t.name for t in targets] == ["Mo98", "Mo100", "Ru104"]
-    assert any("Mo094" in w and "cannot reach" in w for w in warnings)
-    assert any("Tc099m" in w for w in warnings)
+    window = {t.name: t.in_window for t in targets}
+    # Ru105 is radioactive (not in the abundance file), so it needs --include-radioactive
+    assert window == {"Au197": False, "C12": False, "Mo94": False, "Mo98": True, "Mo100": True,
+                      "Ru104": True}
+    assert any("Tc099m" in w and "isomeric" in w for w in warnings)
     # The DI's own ground state is not a production route; its isomer from it is
     warnings.clear()
     (lib / "p" / "Tc099").mkdir()
@@ -86,6 +94,15 @@ def test_candidate_targets_mass_window(tmp_path):
     names = [t.name for t in opt.candidate_targets((43, 99, 1), 2, str(tmp_path / "code"), str(lib),
                                                    False, [])]
     assert "Tc99" in names
+
+
+def test_residual_window_edges():
+    """ISOTOPIA window for p + target: Z = Zt+2 .. Zt+1-10, A = At+1 .. At+1-20."""
+    w = opt.in_residual_window
+    assert w(42, 100, 2, (43, 101, 0)) and w(42, 100, 2, (43, 81, 0))       # A edges
+    assert not w(42, 100, 2, (43, 102, 0)) and not w(42, 100, 2, (43, 80, 0))
+    assert w(42, 100, 2, (44, 90, 0)) and w(42, 100, 2, (33, 90, 0))        # Z edges
+    assert not w(42, 100, 2, (45, 90, 0)) and not w(42, 100, 2, (32, 90, 0))
 
 
 # ---------------------------------------------------------------- ranking metrics
@@ -124,78 +141,47 @@ def test_molar_mass_from_endf_record(tmp_path):
         opt.molar_mass(str(tmp_path), 42, 101)
 
 
-# ---------------------------------------------------------------- rarity index
+# ---------------------------------------------------------------- economic weighting
 
-def _workbook(path):
-    """Minimal copy of the team workbook layout with made-up prices (USD/g):
-    min 0.01 (Mo), max 1e6 (Tc-99m), so the log index is ln(p/0.01)/ln(1e8)."""
-    import openpyxl
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Price per gram"
-    ws.append(["Z", "Symbol", "Element", "Row type", "Form / isotope priced",
-               "Average market price (USD per gram)", "Market / region of price"])
-    ws.append([42, "Mo", "Molybdenum", "Element (natural / commercial form)", "Mo", 0.01, "United States"])
-    ws.append([43, "Tc", "Technetium", "Element (natural / commercial form)", "Tc", 100.0, "United States"])
-    ws.append([43, "Tc", "Technetium", "Isotope variant (Tc-99m: medical imaging)", "Technetium-99m",
-               1e6, "United States"])
-    ws.append([44, "Ru", "Ruthenium", "Element (natural / commercial form)", "Ru", 1.0,
-               "Europe (Rotterdam / European price)"])
-    ws.append([45, "Rh", "Rhodium", "Element (natural / commercial form)", "Rh", None, "—"])
-    ob = wb.create_sheet("US supply ranking")
-    ob.append(["title"]); ob.append(["text"])
-    ob.append(["W", None, None, None, 0.5]); ob.append(["assumed", None, None, None, 0.5]); ob.append([])
-    ob.append(["Rank", "Z", "Symbol", "Element", "Score", "Category", "published", "Import reliance used (%)",
-               "China share of imports (%)", "Russia share of imports (%)"])
-    ob.append([None, 42, "Mo", "Molybdenum", None, None, None, 40, 10, 10])    # 0.4*(0.5+0.5*0.2) = 0.24
-    ob.append([None, 44, "Ru", "Ruthenium", None, None, None, 100, None, None])  # 1.0*(0.5+0.5*0.5) = 0.75
-    wb.save(path)
-    return path
+def test_region_and_weight_arguments():
+    args = opt.parse_args(["Cu64", "-p", "p", "--de", "1"])
+    assert args.region == "us" and args.w_obtain == 0.0 and args.w_price == 0.0
+    args = opt.parse_args(["Cu64", "-p", "p", "--de", "1", "--region", "cn",
+                           "--w-obtain", "0.7", "--w-price", "0.3"])
+    assert (args.region, args.w_obtain, args.w_price) == ("cn", 0.7, 0.3)
+    for bad in (["--w-price", "1.5"], ["--w-obtain", "-0.1"], ["--region", "ru"]):
+        with pytest.raises(SystemExit):
+            opt.parse_args(["Cu64", "-p", "p", "--de", "1", *bad])
 
 
-def test_rarity_index_formulas_and_fallbacks(tmp_path):
-    """Values follow the sheet's formulas; each fallback in the team diagram raises a flag."""
-    idx = opt.RarityIndex(_workbook(tmp_path / "w.xlsx"))
-    span = np.log(1e8)
-    v, f = idx.lookup(43, 99, 1, "price")                 # isotope row exists: no flag
-    assert v == pytest.approx(1.0) and f == []
-    v, f = idx.lookup(43, 99, 0, "price")                 # ground state: element row, flagged
-    assert v == pytest.approx(np.log(100 / 0.01) / span) and "element-level" in f[0]
-    v, f = idx.lookup(42, 100, 0, "obtainability")
-    assert v == pytest.approx(0.4 * (0.5 + 0.5 * 0.2)) and f == []
-    v, _ = idx.lookup(44, 101, 0, "obtainability")        # no China/Russia data: assumed share
-    assert v == pytest.approx(0.75)
-    _, f = idx.lookup(44, 101, 0, "price")                # non-U.S. market is flagged
-    assert any("Europe" in x for x in f)
-    v, f = idx.lookup(43, 99, 1, "obtainability")         # basis missing: other basis, flagged
-    assert v == pytest.approx(1.0) and any("used price" in x for x in f)
-    v, f = idx.lookup(45, 103, 0, "price")                # neither basis: 0, flagged
-    assert v == 0.0 and any("assumed 0" in x for x in f)
-
-
-def test_rarity_weight_reorders_routes(tmp_path):
-    """Rarity scales each route's mass by (1 + dR)/2: a rarer target drops in the
-    ranking but is kept and flagged; without --rarity the ranking is unchanged."""
-    idx = opt.RarityIndex(_workbook(tmp_path / "w.xlsx"))
-    rows = [_row("Ru101", 20.0, 1e-6, 2e-5, 2e-5), _row("Mo100", 20.0, 1e-6, 1e-5, 1e-5)]
+def test_economic_weight_reorders_routes(tmp_path):
+    """score = mass x (1 - w_O O)(1 - w_P P) from the region's data; zero weights keep the mass
+    ranking; every ranked target gets a data note with its form and sources."""
+    from isotopia_py import economics as E
+    rows = [_row("Ga71", 20.0, 1e-6, 1.2e-5, 1.2e-5), _row("Zn68", 20.0, 1e-6, 1e-5, 1e-5)]
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1"])
     warnings: list[str] = []
-    opt.apply_rarity(rows, (43, 99, 0), idx, "price", "m_EOC_g", warnings)
-    r_di = np.log(100 / 0.01) / np.log(1e8)
-    ru, mo = rows
-    assert ru["delta_R"] == pytest.approx(r_di - np.log(100) / np.log(1e8))
-    assert mo["rarity_weight"] == pytest.approx((1 + r_di) / 2)         # Mo is the cheapest: R = 0
-    assert ru["score"] == pytest.approx(2e-5 * ru["rarity_weight"])
-    args = opt.parse_args(["Tc99", "-p", "p", "--de", "1", "--rarity", "w.xlsx"])
-    text = opt.write_outputs(tmp_path / "on", "Tc99_g", rows, warnings, args)
-    assert next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL")).count("Ru101") == 1
-    # A DI cheaper than its target: negative delta, kept, flagged
-    rows = [_row("Ru101", 20.0, 1e-6, 2e-5, 2e-5)]
-    warnings.clear()
-    opt.apply_rarity(rows, (42, 99, 0), idx, "price", "m_EOC_g", warnings)
-    assert rows[0]["delta_R"] < 0 and rows[0]["status"] == "ok"
-    assert any("rarer than the DI" in w for w in warnings)
-    text = opt.write_outputs(tmp_path / "neg", "Mo99_g", rows, warnings, args)
-    assert "target rarer than DI" in text
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    assert all(r["econ_weight"] == 1.0 for r in rows)
+    text = opt.write_outputs(tmp_path / "zero", "Ge70_g", rows, warnings, args)
+    assert "Ga71(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    assert "Target material data (region: United States" in text and "source:" in text
+    # U.S.: gallium is 100% imported, zinc much less -> full obtainability weight flips the order
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1", "--w-obtain", "1"])
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    ga, zn = rows
+    ga_e, zn_e = E.lookup(31, 71, 0, "us"), E.lookup(30, 68, 0, "us")
+    assert ga["O_target"] == pytest.approx(ga_e.obtainability) == pytest.approx(1.0)
+    assert ga["score"] == pytest.approx(1.2e-5 * (1 - ga_e.obtainability))
+    assert zn["score"] == pytest.approx(1e-5 * (1 - zn_e.obtainability))
+    text = opt.write_outputs(tmp_path / "us", "Ge70_g", rows, warnings, args)
+    assert "Zn68(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    # China: gallium is domestic (obtainability 0), so Ga71 is back on top
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1", "--w-obtain", "1", "--region", "cn"])
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    text = opt.write_outputs(tmp_path / "cn", "Ge70_g", rows, warnings, args)
+    assert "Ga71(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    assert "region: China" in text
 
 
 # ---------------------------------------------------------------- step beam: solver checks
@@ -317,7 +303,7 @@ def test_mo100_route_mass_and_precursor_exclusion(tmp_path):
     assert row["status"] == "ok" and row["m_EOC_g"] > 0
     assert row["Leff_cm"] == pytest.approx(0.05, rel=1e-3)
     assert row["stopping"] == "srim"                  # Mo (Z = 42) has a SRIM table
-    st = opt.run(lines, out=io.StringIO(), outdir=str(tmp_path))
+    st = run(lines, out=io.StringIO(), outdir=str(tmp_path))
     key = (43, 99, 1)
     N_eoc = float(st.activity[key][opt.NUMTIME]) / float(st.lam[key])
     assert row["m_EOC_g"] == pytest.approx(N_eoc * M / float(opt.AVOGADRO), rel=1e-5)
@@ -346,7 +332,7 @@ def test_step_solver_matches_isotopia_for_unfed_products(tmp_path):
     paths = _paths()
     lines = _proton_lines("Mo", 100, 20.0)
     # The step solver hits only the target: compare with ISOTOPIA's single-hit run
-    st = opt.run(lines + ["hits n"], out=io.StringIO(), outdir=str(tmp_path))
+    st = run(lines + ["hits n"], out=io.StringIO(), outdir=str(tmp_path))
     target = (42, 100, 0)
     P, P_T = opt.production_states(st, target)
     lib = opt.DecayLibrary(paths.path)
@@ -379,7 +365,7 @@ def test_stable_di_mass(tmp_path):
     row = opt.run_one(opt.RunSpec((44, 100, 0), 2, t, 30.0, None, lines, molar_mass=M))
     assert row["status"] == "ok" and row["m_EOI_g"] > 0
     assert row["m_EOC_g"] >= row["m_EOI_g"] * (1 - 1e-6)
-    st = opt.run(lines, out=io.StringIO(), outdir=str(tmp_path))
+    st = run(lines, out=io.StringIO(), outdir=str(tmp_path))
     key = opt.di_key(st, (44, 100, 0))
     direct = float(st.N_0) * float(st.reaction_rate[key]) * M / float(opt.AVOGADRO)   # g/s
     assert row["m_rate"] == pytest.approx(direct * 3600 / (float(st.Ibeam) * 1e3), rel=0.05)
@@ -483,3 +469,348 @@ def test_crosspath_reaches_every_run_and_is_reported():
     assert used == [("--crosspath: 2 cross-section table(s) taken from user.libs/ instead of the "
                      "default library; data from the two sources need not be consistent: p/a, p/b")]
     assert "no table in user.libs/ was used" in opt.user_table_warnings([{}])[0]
+
+
+def test_crosspath_completes_natural_targets(tmp_path):
+    """With --crosspath an isotope folder in user.libs/ counts for a natural target."""
+    code = _abundance_files(tmp_path, {42: (98, 100)})
+    default, user = tmp_path / "default", tmp_path / "user"
+    _library(default, [("Mo100", 5.0)])
+    _library(user, [("Mo098", 2.0)])
+    assert opt.natural_targets(2, code, f"{default}/", []) == []
+    (t,) = opt.natural_targets(2, code, f"{default}/", [], f"{user}/")
+    assert t.name == "Mo_nat"
+    (t,) = opt.natural_candidates((43, 99, 1), 2, code, f"{default}/", [], f"{user}/")
+    assert t.in_window
+
+
+# ---------------------------------------------------------------- memoization (run cache)
+
+def _mo100_spec(di, cache_dir, ebeam=20.0, target=None, thickness=0.05):
+    paths = _paths()
+    lines = [x if not x.startswith("thickness") else f"thickness {thickness}"
+             for x in _proton_lines("Mo", 100, ebeam)]
+    return opt.RunSpec(di, 2, target or opt.Target(42, 100, True), ebeam, None, lines,
+                       molar_mass=opt.molar_mass(paths.path, di[0], di[1]),
+                       cache_dir=None if cache_dir is None else str(cache_dir))
+
+
+def _no_fresh_runs(monkeypatch):
+    def fail(lines):
+        raise AssertionError("ISOTOPIA was run although the result is cached")
+    monkeypatch.setattr(run_cache, "_fresh", fail)
+
+
+@needs_lib
+def test_cached_row_is_identical_to_fresh(tmp_path):
+    """A cache hit must give exactly the row of a fresh run (float32 values round-trip)."""
+    fresh = opt.run_one(_mo100_spec((43, 99, 1), None))
+    first = opt.run_one(_mo100_spec((43, 99, 1), tmp_path))       # miss: runs and saves
+    assert len(list(tmp_path.rglob("*.npz"))) == 1
+    second = opt.run_one(_mo100_spec((43, 99, 1), tmp_path))      # hit
+    assert fresh["status"] == "ok" and fresh == first == second
+
+
+@needs_lib
+def test_cache_is_reused_for_another_di(tmp_path, monkeypatch):
+    """One run holds every residual, so a search for another DI on the same input
+    reads the cache. Results match fresh runs for that DI."""
+    opt.run_one(_mo100_spec((43, 99, 1), tmp_path))               # fills the cache (Tc-99m)
+    fresh = opt.run_one(_mo100_spec((42, 99, 0), None))           # Mo-99, no cache
+    _no_fresh_runs(monkeypatch)
+    cached = opt.run_one(_mo100_spec((42, 99, 0), tmp_path))
+    assert fresh["status"] == "ok" and cached == fresh
+
+
+@needs_lib
+def test_snapshot_matches_state(tmp_path):
+    """Every attribute the search reads is identical between State and RunSnapshot."""
+    lines = _proton_lines("Mo", 100, 20.0)
+    st = run_cache.cached_run(lines, tmp_path)
+    snap = run_cache.cached_run(lines, tmp_path)
+    assert isinstance(snap, run_cache.RunSnapshot)
+    for name in run_cache._SCALARS + ("stopping_model", "beam_stops", "run_warnings", "user_tables"):
+        assert getattr(snap, name) == getattr(st, name), name
+    assert np.array_equal(snap.Tgrid, st.Tgrid)
+    for name in ("Niso", "activity"):
+        assert set(getattr(snap, name)) == set(getattr(st, name)), name
+        assert all(np.array_equal(getattr(snap, name)[k], getattr(st, name)[k]) for k in getattr(st, name))
+    for name in ("reaction_rate", "rpexist", "rtyp", "Nisomer", "lam"):
+        assert dict(getattr(snap, name)) == dict(getattr(st, name)), name
+    assert snap.Nisomer[(1, 1)] == -1 and snap.reaction_rate[(1, 1, 5)] == 0   # State's defaults
+
+
+@needs_lib
+def test_cache_key_depends_on_input(tmp_path):
+    """A different thickness (or any input line) is a different run."""
+    opt.run_one(_mo100_spec((43, 99, 1), tmp_path, thickness=0.05))
+    opt.run_one(_mo100_spec((43, 99, 1), tmp_path, thickness=0.02))
+    assert len(list(tmp_path.rglob("*.npz"))) == 2
+    lines = _proton_lines("Mo", 100, 20.0)
+    assert run_cache.cache_key(lines) != run_cache.cache_key(lines + ["hits n"])
+
+
+def test_cache_key_follows_user_tables(tmp_path, monkeypatch):
+    """With crosspath y, editing a table in user.libs/ is a different run; without it,
+    user.libs/ does not enter the key."""
+    monkeypatch.setattr(run_cache, "user_directory", lambda: str(tmp_path))
+    table = tmp_path / "p" / "Mo100" / "x.txt"
+    table.parent.mkdir(parents=True)
+    table.write_text("1 2\n")
+    plain = ["projectile p", "element Mo", "mass 100"]
+    user = plain + ["crosspath y"]
+    before = run_cache.cache_key(plain), run_cache.cache_key(user)
+    table.write_text("1 3\n")
+    assert run_cache.cache_key(plain) == before[0]
+    assert run_cache.cache_key(user) != before[1]
+    assert not run_cache.reads_user_tables(user + ["crosspath n"])
+
+
+@needs_lib
+def test_snapshot_keeps_user_tables(tmp_path, monkeypatch):
+    """A crosspath y run read from the cache reports the same user.libs/ tables as fresh."""
+    import isotopia_py.inputdeck as inputdeck
+    user = tmp_path / "user"
+    rel = Path("p/Mo100/iaea.2026/tables/xs/p-Mo100-MT005.iaea.2026")
+    (user / rel).parent.mkdir(parents=True)
+    (user / rel).write_bytes((LIBS / rel).read_bytes())
+    for module in (inputdeck, run_cache):
+        monkeypatch.setattr(module, "user_directory", lambda: user.as_posix())
+    lines = _proton_lines("Mo", 100, 20.0) + ["crosspath y"]
+    fresh = run_cache.cached_run(lines, tmp_path / "cache")
+    hit = run_cache.cached_run(lines, tmp_path / "cache")
+    assert isinstance(hit, run_cache.RunSnapshot)
+    assert list(fresh.user_tables) == [rel.as_posix()]
+    assert hit.user_tables == fresh.user_tables
+
+
+@needs_lib
+def test_failed_run_is_cached(tmp_path, monkeypatch):
+    """The same input fails the same way, so the error is cached and replayed."""
+    paths = _paths()
+    spec = opt.RunSpec((94, 237, 0), 2, opt.Target(93, 237, False), 8.0, None,
+                       _proton_lines("Np", 237, 8.0), molar_mass=opt.molar_mass(paths.path, 94, 237),
+                       cache_dir=str(tmp_path))
+    first = opt.run_one(spec)
+    _no_fresh_runs(monkeypatch)
+    assert opt.run_one(spec) == first and first["status"] == "error"
+
+
+@needs_lib
+def test_corrupt_cache_file_is_rerun(tmp_path):
+    lines = _proton_lines("Mo", 100, 20.0)
+    run_cache.cached_run(lines, tmp_path)
+    (f,) = tmp_path.rglob("*.npz")
+    f.write_bytes(b"not a zip file")
+    assert not isinstance(run_cache.cached_run(lines, tmp_path), run_cache.RunSnapshot)
+    assert isinstance(run_cache.cached_run(lines, tmp_path), run_cache.RunSnapshot)
+
+
+@needs_lib
+def test_target_outside_window_is_labelled_not_ranked(tmp_path):
+    """A target whose residual window misses the DI is run (cache) but labelled."""
+    t = opt.Target(42, 100, True, in_window=False)
+    row = opt.run_one(_mo100_spec((43, 99, 1), tmp_path, target=t))
+    assert row["status"] == opt.OUTSIDE and "not a zero cross section" in row["note"]
+    assert row["Leff_cm"] == pytest.approx(0.05, rel=1e-3)       # the run itself happened
+    assert len(list(tmp_path.rglob("*.npz"))) == 1
+
+
+def test_isotopia_warnings_parser():
+    text = (" Header\n ISOTOPIA-warning: missing cross sections for 2 nuclide(s):\n"
+            "   Nb97       stable\n   Zr95       5.5e+06 s\n Next block\n"
+            "   indented but not a warning\n ISOTOPIA-warning: no SRIM stopping table\n")
+    assert run_cache.isotopia_warnings(text) == [
+        "ISOTOPIA-warning: missing cross sections for 2 nuclide(s): Nb97 stable Zr95 5.5e+06 s",
+        "ISOTOPIA-warning: no SRIM stopping table"]
+
+
+# ---------------------------------------------------------------- natural-abundance targets
+
+def _abundance_files(tmp_path, entries):
+    ab = tmp_path / "code" / "files" / "abundance"
+    ab.mkdir(parents=True, exist_ok=True)
+    for Z, masses in entries.items():
+        (ab / f"z{Z:03d}").write_text("".join(f"{Z:4d}{A:4d}{50.0:11.6f}\n" for A in masses))
+    return str(tmp_path / "code")
+
+
+def test_natural_targets_need_every_isotope(tmp_path):
+    """A natural element is run only if every isotope of its abundance file has a library
+    folder; single-isotope elements are not repeated as natural targets."""
+    code = _abundance_files(tmp_path, {42: (98, 100), 29: (63, 65), 79: (197,)})
+    lib = tmp_path / "libs" / "p"
+    for name in ("Mo098", "Mo100", "Cu063", "Au197"):
+        (lib / name).mkdir(parents=True)
+    warnings: list[str] = []
+    targets = opt.natural_targets(2, code, str(tmp_path / "libs"), warnings)
+    assert [t.name for t in targets] == ["Mo_nat"] and targets[0].natural and targets[0].A == 0
+    assert any("Cu (no Cu065)" in w for w in warnings)
+    assert any("single-isotope" in w and "Au" in w for w in warnings)
+
+
+def test_natural_candidates_window_and_di_in_target(tmp_path):
+    code = _abundance_files(tmp_path, {42: (98, 100)})
+    for name in ("Mo098", "Mo100"):
+        (tmp_path / "libs" / "p" / name).mkdir(parents=True)
+    libs = str(tmp_path / "libs")
+    (t,) = opt.natural_candidates((43, 99, 1), 2, code, libs, [])
+    assert t.name == "Mo_nat" and t.in_window                 # Mo100(p,2n)Tc99m
+    (t,) = opt.natural_candidates((26, 55, 0), 2, code, libs, [])
+    assert not t.in_window                                    # Fe-55 is outside both windows
+    warnings: list[str] = []
+    assert opt.natural_candidates((42, 98, 0), 2, code, libs, warnings) == []
+    assert any("DI is one of its isotopes" in w for w in warnings)
+    assert opt.natural_candidates((42, 99, 0), 2, code, libs, [])   # Mo-99 is not in natural Mo
+
+
+def test_natural_not_with_steps():
+    with pytest.raises(SystemExit):
+        opt.parse_args(["Tc99_m1", "-p", "p", "--de", "5", "--steps", "2", "--natural"])
+
+
+def _run_in(folder: Path, lines: list[str]):
+    """isotopia_py.run with its own output folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return run(lines, out=io.StringIO(), outdir=str(folder))
+
+
+NAT_MO = ["projectile p", "element Mo", "mass 0", "Ibeam 1", "Tirrad 1 d", "Tcool 1 d",
+          "thickness 0.05", "Ebeam 20.000000"]
+
+
+def _needs_mo_isotopes():
+    libs = LIBS / "p"
+    return not all((libs / f"Mo{A:03d}").is_dir() for A in (92, 94, 95, 96, 97, 98, 100))
+
+
+@needs_lib
+def test_natural_snapshot_holds_isotopia_natural_totals(tmp_path):
+    """The cache keeps ISOTOPIA's natural totals (Nisonat, activitynat, reaction_ratenat,
+    N_0_nat) under the usual names, fresh and from the cache alike."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    st = _run_in(tmp_path / "run", NAT_MO)
+    fresh = run_cache.cached_run(NAT_MO, tmp_path / "cache")
+    hit = run_cache.cached_run(NAT_MO, tmp_path / "cache")
+    assert (fresh.natural, fresh.from_cache, hit.from_cache) == (True, False, True)
+    keys = [k for k, v in st.Ynatexist.items() if v]
+    for snap in (fresh, hit):
+        assert snap.N_0 == st.N_0_nat
+        assert all(np.array_equal(snap.Niso[k], st.Nisonat[k]) for k in keys)
+        assert all(np.array_equal(snap.activity[k], st.activitynat[k]) for k in keys)
+        assert all(snap.reaction_rate[k] == st.reaction_ratenat[k] for k in keys)
+
+
+@needs_lib
+def test_natural_run_is_abundance_weighted_sum_of_matched_isotope_runs(tmp_path):
+    """Physics check of ISOTOPIA's natural model (natural.f90, kinetics.activities):
+    the natural result equals the sum over isotopes of abundance x single-isotope run,
+    when each isotope run sees the natural material (density rho_nat A / M_avg, so the
+    same atoms per cm3, Eback and target atoms). Agreement is float32 rounding."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    nat = _run_in(tmp_path / "nat", NAT_MO)
+    rho, M_avg = float(nat.rho_target), float(nat.molar_mass())
+    abun = {int(nat.isotope[k]): nat.abun[k] for k in range(1, nat.isonum + 1)}
+    iso = {A: _run_in(tmp_path / f"m{A}", [x for x in NAT_MO if x != "mass 0"]
+                      + [f"mass {A}", f"rho {rho * A / M_avg!r}"]) for A in abun}
+    assert {round(float(s.Eback), 5) for s in iso.values()} == {round(float(nat.Eback), 5)}
+    for key, exists in nat.Ynatexist.items():
+        if not exists or not np.any(nat.Nisonat[key]):
+            continue
+        total = np.zeros_like(nat.Nisonat[key])
+        for A, ab in abun.items():                      # same order as kinetics.activities
+            total[1:] += ab * iso[A].Niso[key][1:]
+        assert np.allclose(total, nat.Nisonat[key], rtol=1e-5, atol=0), key
+
+
+@needs_lib
+def test_natural_route_row(tmp_path):
+    """run_one on Mo_nat reads the natural totals: m_EOC from Nisonat of Tc-99m."""
+    if _needs_mo_isotopes():
+        pytest.skip("needs every natural Mo isotope in the p library")
+    paths = _paths()
+    M = opt.molar_mass(paths.path, 43, 99)
+    row = opt.run_one(opt.RunSpec((43, 99, 1), 2, opt.Target(42, 0, True), 20.0, None, list(NAT_MO),
+                                  molar_mass=M, cache_dir=str(tmp_path)))
+    st = _run_in(tmp_path / "run", NAT_MO)
+    assert row["status"] == "ok" and row["target"] == "Mo_nat"
+    g_per_atom = M / float(opt.AVOGADRO)                      # as in opt.mass_outputs
+    assert row["m_EOC_g"] == float(st.Nisonat[(43, 99, 1)][opt.eoc_index(st)]) * g_per_atom
+    assert row["Eback_MeV"] == float(st.Eback)
+
+
+# ---------------------------------------------------------------- energy search (--search)
+
+def _fake_routes(monkeypatch, curves: dict, grid=range(1, 101)):
+    """Specs for synthetic routes and a run_one that reads yield(E) from `curves`;
+    returns (specs, list of evaluated (target, E))."""
+    calls = []
+
+    def fake_run_one(spec):
+        calls.append((spec.target.name, spec.ebeam))
+        v = curves[spec.target.name](spec.ebeam)
+        return {"projectile": "p", "target": spec.target.name, "Ebeam_MeV": spec.ebeam,
+                "m_EOC_g": v, "status": "ok" if v > 0 else "not_produced", "note": ""}
+
+    monkeypatch.setattr(opt, "run_one", fake_run_one)
+    specs = [opt.RunSpec((43, 99, 1), 2, opt.Target(Z, A, True, in_window=Z != 1), float(e), None, [])
+             for Z, A, name in ((42, 100, "Mo100"), (42, 98, "Mo98"), (1, 1, "H1")) if name in curves
+             for e in grid]
+    return specs, calls
+
+
+def _args(**kw):
+    import types
+    return types.SimpleNamespace(**{"search": "bracket", "coarse": 5.0, "metric": "eoc", "jobs": 1, **kw})
+
+
+def _best(rows, target):
+    r = max((r for r in rows if r["target"] == target), key=lambda r: opt.metric_value(r, "m_EOC_g"))
+    return r["Ebeam_MeV"]
+
+
+def test_bracket_finds_single_peak_with_fewer_runs(monkeypatch):
+    curves = {"Mo100": lambda e: max(0.0, 1e-6 * (1 - ((e - 37) / 30) ** 2))}   # one peak at 37 MeV
+    specs, calls = _fake_routes(monkeypatch, curves)
+    rows = opt.search_routes(specs, _args(), [])
+    assert _best(rows, "Mo100") == 37.0
+    assert len(calls) == len(set(calls)) < 30                   # each energy once; vs 100 for full
+
+
+def test_bracket_coarse_pass_picks_the_higher_of_two_peaks(monkeypatch):
+    """Halving alone would climb the first peak (20 MeV); the 5 MeV coarse pass sees
+    that the second (63 MeV) is higher and halving refines around it."""
+    def two_peaks(e):
+        return 1e-6 * np.exp(-((e - 20) / 6) ** 2) + 2e-6 * np.exp(-((e - 63) / 8) ** 2)
+    specs, _ = _fake_routes(monkeypatch, {"Mo100": two_peaks})
+    assert _best(opt.search_routes(specs, _args(), []), "Mo100") == 63.0
+
+
+def test_bracket_handles_threshold_and_outside_window(monkeypatch):
+    """Zero yield below a 30 MeV threshold does not stop the search; a route outside
+    the residual window is listed but never run."""
+    curves = {"Mo98": lambda e: 0.0 if e < 30 else 1e-7 * np.exp(-((e - 44) / 10) ** 2),
+              "H1": lambda e: 0.0}
+    specs, calls = _fake_routes(monkeypatch, curves)
+    warnings: list[str] = []
+    rows = opt.search_routes(specs, _args(), warnings)
+    assert _best(rows, "Mo98") == 44.0
+    assert not [c for c in calls if c[0] == "H1"]
+    assert [r["status"] for r in rows if r["target"] == "H1"] == [opt.OUTSIDE]
+    assert any("instead of" in w for w in warnings)
+
+
+def test_full_search_evaluates_every_energy(monkeypatch):
+    specs, calls = _fake_routes(monkeypatch, {"Mo100": lambda e: 1e-6})
+    rows = opt.search_routes(specs, _args(search="full"), [])
+    assert len(rows) == len(calls) == 100
+
+
+def test_search_defaults_and_steps_use_full_grid():
+    a = opt.parse_args(["Tc99_m1", "-p", "p"])
+    assert (a.de, a.search, a.coarse) == (1.0, "bracket", 5.0)
+    assert opt.parse_args(["Tc99_m1", "-p", "p", "--steps", "2"]).search == "full"
+    with pytest.raises(SystemExit):
+        opt.parse_args(["Tc99_m1", "-p", "p", "--de", "2", "--coarse", "1"])

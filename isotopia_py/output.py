@@ -146,6 +146,10 @@ def prodout(st: State) -> None:
     if st.k0 != 1:
         w(" Beam current [" + st.cstr + "]: " + f(st.Ibeam_input, 12, 3))
     w(" Target material density [g/cm^3]:" + es(st.rho_target, 15, 6))
+    if st.rho_natural > 0:    # not in the Fortran: enriched target (run._enriched_density)
+        w(f"   = natural {nuc(st.Ztarget).strip()} density {float(st.rho_natural):.6f} g/cm^3 x"
+          f" {st.Atarget} / {float(st.M_natural):.4f} (abundance-weighted mass number): the"
+          " enriched target has the natural element's atoms per cm^3; keyword 'rho' overrides")
     w(" Target area [cm^2]:" + es(st.Area, 15, 6))
     # Not in ISOTOPIA 2.23: the stopping-power model and, if it was given, the thickness
     if st.k0 > 1 and not st.fortran_defaults:
@@ -301,6 +305,30 @@ def hits_out(st: State) -> None:
 
 
 USER_XS_FILE = "user_cross_sections.txt"
+
+
+def economics_out(st: State) -> None:
+    """Not in ISOTOPIA 2.23: price and obtainability of the target material (keywords region,
+    wobtain, wprice), where they come from, and the weight on the produced masses."""
+    from . import economics
+    w = st.write
+    A = st.Atarget if st.Atarget and st.Atarget > 0 else 0
+    name = f"{st.Starget.strip()}{A}" if A else st.Starget.strip()
+    w()
+    w(" Target material: price and obtainability (not in ISOTOPIA 2.23; keywords region, wobtain,"
+      " wprice)")
+    try:
+        e = economics.lookup(st.Ztarget, A, -1 if A == 0 else 0, st.region)
+    except KeyError:
+        w(f"   no price or obtainability data for {name}; weight 1")
+        return
+    for line in e.describe(name).splitlines():
+        w(" " + line.rstrip())
+    weight = e.weight_factor(st.w_obtain, st.w_price)
+    w(f"   weight = (1 - wobtain * O) * (1 - wprice * P) = (1 - {st.w_obtain:g} * "
+      f"{e.obtainability or 0:.3f}) * (1 - {st.w_price:g} * {e.price_index or 0:.3f}) = {weight:.4f}")
+    w("   weighted mass of any product = its mass in this output x the weight")
+    st.economic_weight = weight
 
 
 def user_library_out(st: State) -> None:
