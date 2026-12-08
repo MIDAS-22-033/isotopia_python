@@ -160,6 +160,32 @@ def test_route_figures_follow_the_economic_ranking(tmp_path, monkeypatch):
     assert text.index("Zn68") < text.index("Ga71")
 
 
+def test_route_figures_runs_the_route_and_draws_it(tmp_path, monkeypatch):
+    """_route_figures itself runs the route and plots it. The test above replaces it, so
+    this one calls it with the run and the plotting stubbed. (It once called a `run` the
+    script no longer imported, and every search with route figures stopped with a NameError.)"""
+    from types import SimpleNamespace
+
+    from isotopia_py import plots
+    run_module = sys.modules["isotopia_py.run"]   # isotopia_py.run is also the function's name
+    calls = {}
+
+    def fake_run(lines, out=None, outdir=None):
+        calls["run"] = (list(lines), outdir)
+        out.write("summary\n")
+        return "state"
+
+    monkeypatch.setattr(run_module, "run", fake_run)
+    monkeypatch.setattr(plots, "make_figures",
+                        lambda st, di, folder: calls.setdefault("plot", (st, di, folder)))
+    folder = tmp_path / "01_p-Mo100_16MeV"
+    spec = SimpleNamespace(lines=["projectile p", "element Mo", "mass 100", "Ebeam 16"])
+    assert opt._route_figures((spec, folder, (43, 99, 1))) == str(folder)
+    assert calls["run"] == (spec.lines, str(folder))
+    assert calls["plot"] == ("state", (43, 99, 1), str(folder))
+    assert (folder / "isotopia.out").read_text(encoding="utf-8") == "summary\n"
+
+
 def test_region_and_weight_arguments():
     args = opt.parse_args(["Cu64", "-p", "p", "--de", "1"])
     assert args.region == "us" and args.w_obtain == 0.0 and args.w_price == 0.0
