@@ -379,8 +379,9 @@ def plot_layers(st, path: str) -> list[dict]:
 PROJECTILE_SYMBOL = {"g": "γ", "n": "n", "p": "p", "d": "d", "t": "t", "h": "³He", "a": "α"}
 DECAY_SYMBOL = {"b-": "β⁻", "ec/b+": "EC/β⁺", "IT": "IT", "a": "α", "n": "n", "SF": "SF", "p": "p"}
 
-# Radiological hazard per decay (hazard.nuclide, 0-10, classes of the team workbook):
-# nuclides at High or above are marked on the tree, coloured by class
+# Total hazard (hazard.nuclide product_score: radiological per decay combined with the
+# element's chemical score, 0-10, classes of the team workbook): nuclides at High or above
+# get a coloured outline by class; ☢ marks radioactive ones, ⚠ stable (chemical) ones
 HOT_CLASSES = ((9.0, "Severe", "#7b0d1e"), (8.0, "Very high", "#d62728"), (6.5, "High", "#ff8c00"))
 
 
@@ -390,7 +391,7 @@ def _decay_symbol(name: str) -> str:
 
 
 def _hot(score: float | None):
-    """(class name, colour) for a radiological score at High or above, else None."""
+    """(class name, colour) for a total hazard score at High or above, else None."""
     if score is None:
         return None
     return next(((name, color) for lo, name, color in HOT_CLASSES if score >= lo), None)
@@ -573,16 +574,27 @@ def decay_tree(st, di: Nuclide, net: Network | None = None, rel_floor: float = 1
     return {"nodes": nodes, "edges": edge_list, "depth": depth, "target": target, "di": di,
             "downstream": [n for n in down if n in nodes], "peak": peak,
             "half_life": {n: _half_life(net, n) for n in nodes},
-            "hazard": {n: _radiological_score(n) for n in nodes}}
+            "hazard": {n: _hazard_score(n) for n in nodes},
+            "radioactive": {n: _radioactive(n) for n in nodes}}
 
 
-def _radiological_score(n: Nuclide) -> float | None:
-    """Radiological score per decay (0-10) from hazard.nuclide; None if the data are missing."""
+def _hazard_score(n: Nuclide) -> float | None:
+    """Total hazard (0-10) from hazard.nuclide: the radiological score per decay combined with
+    the element's chemical score (team workbook rule); None if the data are missing."""
     from . import hazard
     try:
-        return hazard.nuclide(n[0], n[1], n[2]).radiological_score
+        return hazard.nuclide(n[0], n[1], n[2]).product_score
     except (OSError, KeyError):
         return None
+
+
+def _radioactive(n: Nuclide) -> bool:
+    """True if the nuclide has a radiological score above 0 (radioactive in JEFF-3.1.1)."""
+    from . import hazard
+    try:
+        return hazard.nuclide(n[0], n[1], n[2]).radiological_score > 0
+    except (OSError, KeyError):
+        return False
 
 
 def _clearance(pos: dict, a: Nuclide, b: Nuclide, rad: float) -> float:
@@ -676,7 +688,8 @@ def _draw_tree(st, di: Nuclide, tree: dict, pos: dict, atoms: dict | None = None
         else:
             fc, title = "#cfe0f3", ""
         hot = _hot(tree["hazard"].get(n))
-        badge = f"☢ {hot[0]} ({tree['hazard'][n]:.1f})" if hot else ""
+        mark = "☢" if tree.get("radioactive", {}).get(n) else "⚠"
+        badge = f"{mark} {hot[0]} ({tree['hazard'][n]:.1f})" if hot else ""
         size, amount, alpha, ls = 10.0, "", 1.0, "-"
         if atoms is not None:
             N = float(atoms.get(n, 0.0))
@@ -741,7 +754,10 @@ def _draw_tree(st, di: Nuclide, tree: dict, pos: dict, atoms: dict | None = None
     for lo, name, color in HOT_CLASSES:
         if (name, color) in shown:
             handles.append(Patch(fc="white", ec=color, lw=3.0,
-                                 label=f"☢ radiological hazard {name} (score ≥ {lo:g}/10)"))
+                                 label=f"hazard {name} (total score ≥ {lo:g}/10)"))
+    if shown:
+        handles.append(Line2D([], [], ls="none",
+                              label="total = radiological + chemical; ☢ radioactive, ⚠ stable"))
     ax.legend(handles=handles, loc="upper left", fontsize=8.5, frameon=False)
     title = f"{_route(st, di)}: reactions and decay chains"
     if atoms is not None:
@@ -991,8 +1007,10 @@ def make_figures(st, di: Nuclide | None, outdir: str, t_max: float | None = None
         val = f"{value:.3e} /s" if kind == "beam" else f"{value * 100:.4g} %"
         lines.append(f"  {_name(a):9s} -> {_name(b):9s} {kind:5s} {text:10s} {val}")
     hot = sorted(((n, s) for n, s in tree["hazard"].items() if _hot(s)), key=lambda x: -x[1])
-    lines += ["", "Radiological hazard High or above on the tree (score per decay, 0-10):"]
-    lines += [f"  {_name(n):9s} {s:.2f}  {_hot(s)[0]}" for n, s in hot] or ["  none"]
+    lines += ["", "Total hazard High or above on the tree (radiological + chemical, 0-10):"]
+    lines += [f"  {_name(n):9s} {s:.2f}  {_hot(s)[0]:10s} "
+              + ("radioactive" if tree["radioactive"].get(n) else "stable (chemical)")
+              for n, s in hot] or ["  none"]
     top = sorted(prod["eoi"].items(), key=lambda kv: -kv[1])[:15]
     lines += ["", f"Products at end of irradiation: {len(prod['eoi'])} radionuclides, total "
               f"{prod['total_eoi']:.4e} Bq; largest (activities_all.png draws {len(prod['drawn'])}):"]

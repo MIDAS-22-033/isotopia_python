@@ -106,11 +106,21 @@ def test_decay_tree_has_both_routes_to_tc99m(mo100):
     assert labels == {"(p,2n)"}
     decay_labels = {(a, b): text for a, b, kind, value, text in tree["edges"] if kind == "decay"}
     assert decay_labels[(MO99, TC99M)] == "β⁻" and decay_labels[(TC99M, (43, 99, 0))] == "IT"
-    # Radiological hazard per decay from the team index: Tc-99m (3.4) and Mo-99 (5.2) are
-    # below High (6.5), so they are not marked
+    # Total hazard (radiological + chemical) from the team index: Tc-99m (3.4) and Mo-99 (5.2)
+    # are below High (6.5), so they are not outlined
     from isotopia_py import hazard
-    assert tree["hazard"][TC99M] == pytest.approx(hazard.nuclide(43, 99, 1).radiological_score)
+    assert tree["hazard"][TC99M] == pytest.approx(hazard.nuclide(43, 99, 1).product_score)
     assert plots._hot(tree["hazard"][TC99M]) is None and plots._hot(tree["hazard"][MO99]) is None
+    assert tree["radioactive"][MO99] and not tree["radioactive"][(44, 99, 0)]   # Ru-99 is stable
+
+
+def test_outline_uses_total_hazard_so_stable_reactive_nuclides_count():
+    """A stable nuclide of a violently reactive element (Cs-133: R = 0, C = 10) is outlined
+    Severe from its total score; its radiological score alone would leave it unmarked."""
+    from isotopia_py import hazard
+    cs = (55, 133, 0)
+    assert plots._hazard_score(cs) == pytest.approx(hazard.nuclide(*cs).product_score) == pytest.approx(10.0)
+    assert plots._hot(plots._hazard_score(cs))[0] == "Severe" and not plots._radioactive(cs)
 
 
 def test_scaled_tree_and_gif(mo100):
