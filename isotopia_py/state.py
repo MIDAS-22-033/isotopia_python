@@ -144,6 +144,11 @@ class State:
     thickness: np.float32 = S(0.05)
     fgamma: np.float32 = S(0.3)
     rho_target: np.float32 = S(-1)
+    # Not in the Fortran: enriched-target density scaling (run._enriched_density);
+    # rho_natural is the tabulated natural density, M_natural the abundance-weighted
+    # mass number [g/mol]; both stay -1 when the density was not scaled
+    rho_natural: np.float32 = S(-1)
+    M_natural: np.float32 = S(-1)
     targetmass: np.float32 = S(0)
     targetmass_input: np.float32 = S(-1)
     fluxtotal: np.float32 = S(1e14)

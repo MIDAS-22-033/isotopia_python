@@ -14,6 +14,9 @@ that noise, and are compared accordingly:
   largest value in its column. This covers the production-rate column (a
   finite difference of nearly equal activities) and nuclides whose inventory
   is a tiny difference of large terms.
+* Optionally (``tiny``, off by default), numbers that are both smaller in
+  magnitude than ``tiny`` are not compared: below float32's smallest normal
+  number (about 1.2e-38) a value keeps only a few significant bits.
 
     python -m isotopia_py.compare NEW_DIR REFERENCE_DIR [--rtol 1e-5] [--floor 1e-5]
 """
@@ -65,7 +68,7 @@ def _is_data_row(tokens: list[str]) -> bool:
     return len(tokens) >= 2 and all(_num(t) is not None for t in tokens)
 
 
-def compare_files(new: Path, ref: Path, rtol: float, floor: float) -> FileResult:
+def compare_files(new: Path, ref: Path, rtol: float, floor: float, tiny: float = 0.0) -> FileResult:
     res = FileResult(new.name)
     a, b = _lines(new), _lines(ref)
     if a == b:
@@ -105,6 +108,8 @@ def compare_files(new: Path, ref: Path, rtol: float, floor: float) -> FileResult
                 continue
             diff = abs(fx - fy)
             scale = max(abs(fx), abs(fy))
+            if scale < tiny:
+                continue
             rel = diff / scale if scale > 0 else 0.0
             allowed = rtol * scale + (floor * colmax.get((len(tb), c), 0.0) if data else 0.0)
             if "." in ys and not re.search(r"[eE]|\d[+-]\d", ys):
@@ -120,7 +125,8 @@ def compare_files(new: Path, ref: Path, rtol: float, floor: float) -> FileResult
     return res
 
 
-def compare_dirs(new: Path, ref: Path, rtol: float = 1e-5, floor: float = 1e-5) -> list[FileResult]:
+def compare_dirs(new: Path, ref: Path, rtol: float = 1e-5, floor: float = 1e-5,
+                 tiny: float = 0.0) -> list[FileResult]:
     new, ref = Path(new), Path(ref)
     names_new = {p.name for p in new.iterdir() if p.is_file()} - _IGNORE_FILES
     names_ref = {p.name for p in ref.iterdir() if p.is_file()} - _IGNORE_FILES
@@ -131,7 +137,7 @@ def compare_dirs(new: Path, ref: Path, rtol: float = 1e-5, floor: float = 1e-5) 
         elif name not in names_ref:
             results.append(FileResult(name, "extra", identical=False))
         else:
-            results.append(compare_files(new / name, ref / name, rtol, floor))
+            results.append(compare_files(new / name, ref / name, rtol, floor, tiny))
     return results
 
 
