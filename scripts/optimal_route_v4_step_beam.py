@@ -1370,8 +1370,12 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
 # ----------------------------------------------------------------------------
 
 def _route_figures(job: tuple) -> str:
-    """Run one route at its best energy and draw its figures (a worker: picklable)."""
+    """Run one route at its best energy and draw its figures (a worker: picklable).
+
+    The run is not memoized (cached_run) because the figures need the run's full State.
+    """
     from isotopia_py import plots
+    from isotopia_py.run import run
     spec, folder, di = job
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / "isotopia.out", "w", encoding="utf-8", newline="\n") as fh:
