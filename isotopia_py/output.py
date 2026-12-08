@@ -303,6 +303,30 @@ def hits_out(st: State) -> None:
 USER_XS_FILE = "user_cross_sections.txt"
 
 
+def economics_out(st: State) -> None:
+    """Not in ISOTOPIA 2.23: price and obtainability of the target material (keywords region,
+    wobtain, wprice), where they come from, and the weight on the produced masses."""
+    from . import economics
+    w = st.write
+    A = st.Atarget if st.Atarget and st.Atarget > 0 else 0
+    name = f"{st.Starget.strip()}{A}" if A else st.Starget.strip()
+    w()
+    w(" Target material: price and obtainability (not in ISOTOPIA 2.23; keywords region, wobtain,"
+      " wprice)")
+    try:
+        e = economics.lookup(st.Ztarget, A, -1 if A == 0 else 0, st.region)
+    except KeyError:
+        w(f"   no price or obtainability data for {name}; weight 1")
+        return
+    for line in e.describe(name).splitlines():
+        w(" " + line.rstrip())
+    weight = e.weight_factor(st.w_obtain, st.w_price)
+    w(f"   weight = (1 - wobtain * O) * (1 - wprice * P) = (1 - {st.w_obtain:g} * "
+      f"{e.obtainability or 0:.3f}) * (1 - {st.w_price:g} * {e.price_index or 0:.3f}) = {weight:.4f}")
+    w("   weighted mass of any product = its mass in this output x the weight")
+    st.economic_weight = weight
+
+
 def user_library_out(st: State) -> None:
     """Not in ISOTOPIA 2.23: which cross-section tables came from the user library (user.libs/).
 

@@ -124,78 +124,47 @@ def test_molar_mass_from_endf_record(tmp_path):
         opt.molar_mass(str(tmp_path), 42, 101)
 
 
-# ---------------------------------------------------------------- rarity index
+# ---------------------------------------------------------------- economic weighting
 
-def _workbook(path):
-    """Minimal copy of the team workbook layout with made-up prices (USD/g):
-    min 0.01 (Mo), max 1e6 (Tc-99m), so the log index is ln(p/0.01)/ln(1e8)."""
-    import openpyxl
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Price per gram"
-    ws.append(["Z", "Symbol", "Element", "Row type", "Form / isotope priced",
-               "Average market price (USD per gram)", "Market / region of price"])
-    ws.append([42, "Mo", "Molybdenum", "Element (natural / commercial form)", "Mo", 0.01, "United States"])
-    ws.append([43, "Tc", "Technetium", "Element (natural / commercial form)", "Tc", 100.0, "United States"])
-    ws.append([43, "Tc", "Technetium", "Isotope variant (Tc-99m: medical imaging)", "Technetium-99m",
-               1e6, "United States"])
-    ws.append([44, "Ru", "Ruthenium", "Element (natural / commercial form)", "Ru", 1.0,
-               "Europe (Rotterdam / European price)"])
-    ws.append([45, "Rh", "Rhodium", "Element (natural / commercial form)", "Rh", None, "—"])
-    ob = wb.create_sheet("US supply ranking")
-    ob.append(["title"]); ob.append(["text"])
-    ob.append(["W", None, None, None, 0.5]); ob.append(["assumed", None, None, None, 0.5]); ob.append([])
-    ob.append(["Rank", "Z", "Symbol", "Element", "Score", "Category", "published", "Import reliance used (%)",
-               "China share of imports (%)", "Russia share of imports (%)"])
-    ob.append([None, 42, "Mo", "Molybdenum", None, None, None, 40, 10, 10])    # 0.4*(0.5+0.5*0.2) = 0.24
-    ob.append([None, 44, "Ru", "Ruthenium", None, None, None, 100, None, None])  # 1.0*(0.5+0.5*0.5) = 0.75
-    wb.save(path)
-    return path
+def test_region_and_weight_arguments():
+    args = opt.parse_args(["Cu64", "-p", "p", "--de", "1"])
+    assert args.region == "us" and args.w_obtain == 0.0 and args.w_price == 0.0
+    args = opt.parse_args(["Cu64", "-p", "p", "--de", "1", "--region", "cn",
+                           "--w-obtain", "0.7", "--w-price", "0.3"])
+    assert (args.region, args.w_obtain, args.w_price) == ("cn", 0.7, 0.3)
+    for bad in (["--w-price", "1.5"], ["--w-obtain", "-0.1"], ["--region", "ru"]):
+        with pytest.raises(SystemExit):
+            opt.parse_args(["Cu64", "-p", "p", "--de", "1", *bad])
 
 
-def test_rarity_index_formulas_and_fallbacks(tmp_path):
-    """Values follow the sheet's formulas; each fallback in the team diagram raises a flag."""
-    idx = opt.RarityIndex(_workbook(tmp_path / "w.xlsx"))
-    span = np.log(1e8)
-    v, f = idx.lookup(43, 99, 1, "price")                 # isotope row exists: no flag
-    assert v == pytest.approx(1.0) and f == []
-    v, f = idx.lookup(43, 99, 0, "price")                 # ground state: element row, flagged
-    assert v == pytest.approx(np.log(100 / 0.01) / span) and "element-level" in f[0]
-    v, f = idx.lookup(42, 100, 0, "obtainability")
-    assert v == pytest.approx(0.4 * (0.5 + 0.5 * 0.2)) and f == []
-    v, _ = idx.lookup(44, 101, 0, "obtainability")        # no China/Russia data: assumed share
-    assert v == pytest.approx(0.75)
-    _, f = idx.lookup(44, 101, 0, "price")                # non-U.S. market is flagged
-    assert any("Europe" in x for x in f)
-    v, f = idx.lookup(43, 99, 1, "obtainability")         # basis missing: other basis, flagged
-    assert v == pytest.approx(1.0) and any("used price" in x for x in f)
-    v, f = idx.lookup(45, 103, 0, "price")                # neither basis: 0, flagged
-    assert v == 0.0 and any("assumed 0" in x for x in f)
-
-
-def test_rarity_weight_reorders_routes(tmp_path):
-    """Rarity scales each route's mass by (1 + dR)/2: a rarer target drops in the
-    ranking but is kept and flagged; without --rarity the ranking is unchanged."""
-    idx = opt.RarityIndex(_workbook(tmp_path / "w.xlsx"))
-    rows = [_row("Ru101", 20.0, 1e-6, 2e-5, 2e-5), _row("Mo100", 20.0, 1e-6, 1e-5, 1e-5)]
+def test_economic_weight_reorders_routes(tmp_path):
+    """score = mass x (1 - w_O O)(1 - w_P P) from the region's data; zero weights keep the mass
+    ranking; every ranked target gets a data note with its form and sources."""
+    from isotopia_py import economics as E
+    rows = [_row("Ga71", 20.0, 1e-6, 1.2e-5, 1.2e-5), _row("Zn68", 20.0, 1e-6, 1e-5, 1e-5)]
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1"])
     warnings: list[str] = []
-    opt.apply_rarity(rows, (43, 99, 0), idx, "price", "m_EOC_g", warnings)
-    r_di = np.log(100 / 0.01) / np.log(1e8)
-    ru, mo = rows
-    assert ru["delta_R"] == pytest.approx(r_di - np.log(100) / np.log(1e8))
-    assert mo["rarity_weight"] == pytest.approx((1 + r_di) / 2)         # Mo is the cheapest: R = 0
-    assert ru["score"] == pytest.approx(2e-5 * ru["rarity_weight"])
-    args = opt.parse_args(["Tc99", "-p", "p", "--de", "1", "--rarity", "w.xlsx"])
-    text = opt.write_outputs(tmp_path / "on", "Tc99_g", rows, warnings, args)
-    assert next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL")).count("Ru101") == 1
-    # A DI cheaper than its target: negative delta, kept, flagged
-    rows = [_row("Ru101", 20.0, 1e-6, 2e-5, 2e-5)]
-    warnings.clear()
-    opt.apply_rarity(rows, (42, 99, 0), idx, "price", "m_EOC_g", warnings)
-    assert rows[0]["delta_R"] < 0 and rows[0]["status"] == "ok"
-    assert any("rarer than the DI" in w for w in warnings)
-    text = opt.write_outputs(tmp_path / "neg", "Mo99_g", rows, warnings, args)
-    assert "target rarer than DI" in text
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    assert all(r["econ_weight"] == 1.0 for r in rows)
+    text = opt.write_outputs(tmp_path / "zero", "Ge70_g", rows, warnings, args)
+    assert "Ga71(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    assert "Target material data (region: United States" in text and "source:" in text
+    # U.S.: gallium is 100% imported, zinc much less -> full obtainability weight flips the order
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1", "--w-obtain", "1"])
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    ga, zn = rows
+    ga_e, zn_e = E.lookup(31, 71, 0, "us"), E.lookup(30, 68, 0, "us")
+    assert ga["O_target"] == pytest.approx(ga_e.obtainability) == pytest.approx(1.0)
+    assert ga["score"] == pytest.approx(1.2e-5 * (1 - ga_e.obtainability))
+    assert zn["score"] == pytest.approx(1e-5 * (1 - zn_e.obtainability))
+    text = opt.write_outputs(tmp_path / "us", "Ge70_g", rows, warnings, args)
+    assert "Zn68(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    # China: gallium is domestic (obtainability 0), so Ga71 is back on top
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1", "--w-obtain", "1", "--region", "cn"])
+    opt.apply_economics(rows, "m_EOC_g", args, warnings)
+    text = opt.write_outputs(tmp_path / "cn", "Ge70_g", rows, warnings, args)
+    assert "Ga71(p,x)" in next(ln for ln in text.splitlines() if ln.startswith("OPTIMAL"))
+    assert "region: China" in text
 
 
 # ---------------------------------------------------------------- step beam: solver checks

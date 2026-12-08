@@ -184,6 +184,10 @@ def read_keywords(st: State) -> None:
     st.flagselfshield = True
     st.xsfile = {}
     st.userpath = ""            # not in ISOTOPIA 2.23: user cross-section folder (crosspath)
+    st.region = "us"            # not in ISOTOPIA 2.23: region for price / obtainability
+    st.w_obtain = 0.0           # not in ISOTOPIA 2.23: weight of obtainability (0-1)
+    st.w_price = 0.0            # not in ISOTOPIA 2.23: weight of price (0-1)
+    st.economics_given = False
     st.source = "ISOTOPIA"
     st.oformat = "YANDF-0.4"
 
@@ -306,6 +310,19 @@ def read_keywords(st: State) -> None:
                     raise _read_error(line, "crosspath takes y or n: your own cross sections"
                                             " go in user.libs/ in this repository")
                 st.userpath = user_directory() + "/" if ch == "y" else ""
+            elif key == "region":
+                # Not in ISOTOPIA 2.23: region whose prices and import reliance are used for
+                # the target material: us (United States, default), eu (Europe), cn (China)
+                if val not in ("us", "eu", "cn"):
+                    raise _read_error(line, "region takes us (United States), eu (Europe)"
+                                            " or cn (China)")
+                st.region = val
+                st.economics_given = True
+            elif key in ("wobtain", "wprice"):
+                # Not in ISOTOPIA 2.23: weights 0-1 of obtainability and price; masses are
+                # weighted by (1 - wobtain * O) * (1 - wprice * P) (economics.weight_factor)
+                setattr(st, "w_obtain" if key == "wobtain" else "w_price", float(read_real(val)))
+                st.economics_given = True
             elif key == "xsfile":
                 iz = read_int(word[2])
                 ia = read_int(word[3])
@@ -339,8 +356,8 @@ def read_keywords(st: State) -> None:
 _KEYWORDS = {
     "", "abundance", "adepth", "area", "crosspath", "currentunit", "decay", "eback", "ebeam",
     "element", "fgamma", "fluxtotal", "format", "hits", "ibeam", "mass", "massunit", "outcross",
-    "layer", "projectile", "radiounit", "rho", "selfshield", "source", "stopping", "targetmass",
-    "thickness",
+    "layer", "projectile", "radiounit", "region", "rho", "selfshield", "source", "stopping",
+    "targetmass", "thickness", "wobtain", "wprice",
     "timeunit", "tirrad", "tcool", "user", "xsfile", "yieldunit", "zaoutput", "zdepth",
 }
 
@@ -369,6 +386,9 @@ def checkvalue(st: State) -> None:
     st.k0 = PARSYM.index(st.ptype0)
     if st.userpath and not os.path.isdir(st.userpath):
         stop(f"crosspath y: the folder user.libs is missing from this repository: {st.userpath}")
+    for name, w in (("wobtain", st.w_obtain), ("wprice", st.w_price)):
+        if not 0.0 <= w <= 1.0:
+            stop(f"0 <= {name} <= 1")
     if st.Ztarget == 0 and st.Starget == "  ":
         stop("element must be given")
     if st.Ztarget == 0:
@@ -566,6 +586,10 @@ def inputout(st: State) -> None:
     w(" crosspath " + st.crosspath.rstrip() + "   crosspath    directory containing cross sections ")
     if st.userpath:    # not in ISOTOPIA 2.23
         w(" crosspath           y     userpath     read the user cross sections in user.libs/ first")
+    if st.economics_given:    # not in ISOTOPIA 2.23
+        w(" region             " + st.region + "     region       region for target price and obtainability")
+        w(" wobtain   " + f"{st.w_obtain:13.6e}" + " w_obtain     weight of obtainability (import reliance)")
+        w(" wprice    " + f"{st.w_price:13.6e}" + " w_price      weight of price")
     w(" #")
     w(" # Nuclear reaction")
     w(" #")

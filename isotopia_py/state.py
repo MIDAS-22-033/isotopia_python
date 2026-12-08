@@ -212,6 +212,13 @@ class State:
     # before the default library, and the tables taken from it (xslibrary.py)
     userpath: str = ""
     user_tables: dict = field(default_factory=dict)
+    # Not in ISOTOPIA 2.23: region and weights for the target's price / obtainability
+    # (keywords region, wobtain, wprice; economics.py). economics_given: any of them in the input
+    region: str = "us"
+    w_obtain: float = 0.0
+    w_price: float = 0.0
+    economics_given: bool = False
+    economic_weight: float = 1.0
     missing_xs: list = field(default_factory=list)   # warnings from data.missing_xs
 
     # Reaction rates
