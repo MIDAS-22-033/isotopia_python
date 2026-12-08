@@ -105,7 +105,7 @@ def test_plot_none_makes_no_figures(tmp_path, capsys):
     assert not list(out.glob("*.png")) and not list(out.glob("*.gif"))
     assert not (out / "figures_summary.txt").exists()
     assert (out / "Tc099m.act").is_file()                       # the run itself is complete
-    assert "no figures (plot none)" in capsys.readouterr().err
+    assert "no figures (want none)" in capsys.readouterr().err
     st = run(MO100 + ["plot none"], out=io.StringIO(), outdir=str(tmp_path))
     assert st.plot_off and st.plot == ""
 

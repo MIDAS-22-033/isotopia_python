@@ -19,6 +19,9 @@ by later searches for any DI with the same projectile, target, energy, thickness
 and times (isotopia_py.run_cache). The first full sweep is slow; later ones read
 from the cache.
 
+The same search from an input file (README, Running): `python -m isotopia_py search.inp`, with
+`want Cu64` and no element or mass in the file (isotopia_py/searchinput.py builds these options).
+
 Outputs (in --out, default runs/optimal_route/<DI>):
     scan.csv     one row per run (route, Ebeam, Eback, masses, status)
     summary.txt  assumptions, best route per target, overall best, warnings

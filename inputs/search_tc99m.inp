@@ -1,0 +1,11 @@
+# SEARCH FOR A TARGET: what is the best way to make Tc-99m?
+# A search names the isotope with want, and leaves out element and mass.
+want       Tc99m      # the isotope you want
+projectile p d        # try protons and deuterons
+Ebeam      8 24 step 2  # try beam energies from 8 to 24 MeV in 2 MeV steps
+thickness  0.05       # target thickness [cm]
+Ibeam      0.1        # beam current [mA]
+Tirrad     6 h        # beam on for 6 hours
+Tcool      6 h        # then cool for 6 hours
+rank       eoc        # best = most Tc-99m at the end of cooling
+jobs       4          # runs at the same time

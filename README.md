@@ -19,6 +19,7 @@ of global arrays.
 |---|---|---|
 | `isotopia_py/run.py` | Ch. 4; Sec. 6.1 (`mass 0`) | main program and the loop over isotopes of a natural element |
 | `isotopia_py/inputdeck.py` | Ch. 3; Sec. 6.1, Table 6.1 | keywords, defaults, checks, unit factors, input echo |
+| `isotopia_py/searchinput.py` | – (new) | whether an input file is a run or a search, and the search's settings (see *Running*, item 17) |
 | `isotopia_py/data.py` | Ch. 5; Eq. 4.9 | abundances, half-lives and decay modes (ENDF files), cross-section tables |
 | `isotopia_py/rates.py` | Sec. 4.2, Eqs. 4.11-4.32 | beam spectrum, Bethe-Bloch stopping power, self-shielding, spectrum-averaged reaction rates |
 | `isotopia_py/kinetics.py` | Eq. 4.2, App. A; Sec. 4.3 | target depletion, production, decay and parent feeding on the time grid; activities and yields |
@@ -105,14 +106,120 @@ only with the input line `crosspath y` (item 14 below). The default library is n
 
 ## Running
 
-Same conventions as ISOTOPIA 2.23: input on standard input (or as an argument),
-summary on standard output, result files in the current directory (or `-o`):
+There is one command and one kind of input file. The file answers one of two questions, and
+**which lines it has decides which**:
+
+| You want to know | Put in the file | What happens |
+|---|---|---|
+| What does this target make? (**run**) | `element` and `mass` | the target is run: every product's activity and yield over time, and figures |
+| What is the best way to make this isotope? (**search**) | `want <isotope>`, and **no** `element` or `mass` | every candidate target and beam energy is run and the routes are ranked |
 
 ```bash
-python -m isotopia_py isotopia.inp -o results > results/isotopia.out
+python -m isotopia_py inputs/run_tc99m.inp -o results > results/isotopia.out   # a run
+python -m isotopia_py inputs/search_tc99m.inp -o results                        # a search
 ```
 
-From Python:
+A run (`inputs/run_tc99m.inp`):
+
+```text
+projectile p          # p d t h a (charged), n (reactor neutrons) or g (photons)
+element    Mo         # target element
+mass       100        # target mass number (0 = the natural element)
+Ebeam      16         # beam energy into the target [MeV]
+Eback      12         # beam energy out of the back [MeV] (or give thickness instead)
+Ibeam      0.1        # beam current [mA]
+Tirrad     6 h        # beam on for 6 hours
+Tcool      6 h        # then cool for 6 hours
+want       Tc99m      # optional: the figures are drawn for this isotope
+```
+
+A search (`inputs/search_tc99m.inp`):
+
+```text
+want       Tc99m      # the isotope you want
+projectile p d        # try protons and deuterons
+Ebeam      8 24 step 2  # try beam energies from 8 to 24 MeV in 2 MeV steps
+thickness  0.05       # target thickness [cm]
+Ibeam      0.1        # beam current [mA]
+Tirrad     6 h        # beam on for 6 hours
+Tcool      6 h        # then cool for 6 hours
+rank       eoc        # best = most Tc-99m at the end of cooling
+jobs       4          # runs at the same time
+```
+
+One setting per line, `keyword value`, in any case; `#` starts a comment. Isotopes are written
+`Cu64`, `Tc99m` (or `Tc99_m1`), `Sb120n` (or `Sb120_m2`).
+
+### Keywords
+
+**Both** (same meaning in a run and a search)
+
+| Keyword | Default | Meaning |
+|---|---|---|
+| `want` | run: the daughter | The isotope you want. A run draws its figures for it; without `element` and `mass` the file is a search for it. `want none` draws no figures (in a search: none of the ranked routes). `plot` is the older name |
+| `projectile` | required | `p` proton, `d` deuteron, `t` triton, `h` helium-3, `a` alpha, `n` reactor neutrons, `g` photons. A search can try several: `projectile p d` |
+| `Ebeam` | required (not for `n`) | Beam energy into the target [MeV]. A search takes one energy or a range: `Ebeam 16`, `Ebeam 5 30` (1 MeV steps), `Ebeam 5 30 step 0.5`; without it a search tries 0.001-200 MeV |
+| `thickness` | 0.05 cm | Target thickness; the energy out of the back is worked out from it |
+| `Ibeam` | 1 mA | Beam current |
+| `Tirrad` | `1 d` | How long the beam is on; units y d h m s, combined as `1 d 6 h` |
+| `Tcool` | `1 d` | How long the target cools after the beam |
+| `fluxtotal` | 1e14 | Neutron flux [cm⁻² s⁻¹], for `n` |
+| `crosspath` | `n` | `y`: read your own cross sections in `user.libs/` first |
+| `region` | `us` | Region whose prices and import reliance weight the targets: `us`, `eu`, `cn` (see *Weighting by obtainability and price*) |
+| `wobtain`, `wprice` | 0 | Weights 0-1 of target obtainability and price; a search ranks routes by mass x (1 - wobtain O)(1 - wprice P) |
+
+**Run only**
+
+| Keyword | Default | Meaning |
+|---|---|---|
+| `element` | required | Target element, symbol or Z |
+| `mass` | required | Target mass number; `0` is the natural element |
+| `Eback` | Ebeam − 5 | Beam energy out of the back [MeV]; give this or `thickness`, not both |
+| `Area` | 1 cm² | Area the beam hits |
+| `rho` | from table | Target density [g/cm³]; needed when the table has none |
+| `targetmass` | computed | Fix the target mass directly |
+| `layer` | none | Material in the beam before or after the target: `layer 1 Al 0.01`, `layer 2 target` |
+| `stopping` | `srim` | How the beam slows down: `srim` or `bethe` |
+| `fgamma` | 0.3 | Electron-to-photon conversion, for `g` |
+| `selfshield` | `y` | The target shields its own inside (neutrons) |
+| `hits` | `y` | Products are hit by the beam too (double hitting); `n` gives ISOTOPIA 2.23's single hits |
+| `decay` | `y` | Products decay; `n` only for checking |
+| `Zdepth`, `Adepth` | 10, 20 | How far from the target, in Z and A, products are looked for |
+| `xsfile` | none | Your own cross-section file for one product |
+| `abundance` | natural | A file of isotope fractions for a `mass 0` target |
+| `currentunit` | `ma` | `mua`, `ma`, `a` |
+| `radiounit` | `bq` | `bq`, `kbq`, `mbq`, `gbq`, `ci`, `kci`, `mci` |
+| `yieldunit` (`massunit`) | `g` | `mug`, `mg`, `g`, `kg` |
+| `timeunit` | `h` | `s`, `h`, `d` |
+| `zaoutput`, `outcross` | `n` | Name output files by Z, A; also write cross sections |
+| `user`, `source`, `format` | | Text in output headers |
+
+**Search only**
+
+| Keyword | Default | Meaning |
+|---|---|---|
+| `rank` | `eoc` | What "best" means: `eoc` most of the isotope at the end of cooling, `eoi` at the end of irradiation, `rate` fastest production at the start |
+| `exclude` | none | A file of nuclides (one per line) that rule out a route: as the target, or as a parent that decays into the isotope |
+| `radioactive` | `n` | `y`: also try radioactive targets |
+| `steps` | none | Optimise a beam whose energy changes in N steps (charged particles) |
+| `seed` | 0 | Random seed of the step-beam optimiser |
+| `jobs` | 1 | Runs at the same time |
+
+A search tries every target with a mass number within 5 of the isotope's and ranks the routes.
+It writes `scan.csv`, `summary.txt` and the figures of every ranked route (`plots/`) into `-o`,
+by default `runs/optimal_route/<isotope>/`. The file name in `exclude` is relative
+to the input file's folder. A line that belongs to the other kind of file stops with a
+message that says so (an `Eback` in a search, a `rank` or an energy range in a run).
+`--want <isotope>` on the command line replaces the file's `want` line; `--no-plot` is `want none`.
+
+The search is `scripts/optimal_route_v4_step_beam.py`, which still works on its own with the
+same settings as command-line options (`--help`); `python -m isotopia_py` builds that command
+line from the input file (`isotopia_py/searchinput.py`) and prints it.
+
+### From Python
+
+A run follows ISOTOPIA 2.23's conventions: input on standard input (or as an argument),
+summary on standard output, result files in the current directory (or `-o`). In Python:
 
 ```python
 from isotopia_py import run
@@ -154,10 +261,10 @@ Residual products the library simply does not list are not made, as in ISOTOPIA 
 ### Figures
 
 Every run of the command line draws its figures (`isotopia_py/plots.py`) into the output
-directory, next to the `.act` files, after the run (item 16 below). Without a `plot` line
+directory, next to the `.act` files, after the run (item 16 below). Without a `want` line
 they are for the run's **daughter**, the product with the largest activity at the end of
-irradiation. A line `plot <nuclide>` in the input (e.g. `plot Cu64`, `plot Tc99m`), or
-`--plot <nuclide>` on the command line, names the desired isotope instead:
+irradiation. A line `want <nuclide>` in the input (e.g. `want Cu64`, `want Tc99m`; `plot` is
+its older name), or `--want <nuclide>` on the command line, names the desired isotope instead:
 
 ```bash
 mkdir -p results
@@ -671,3 +778,18 @@ Later changes that are not in ISOTOPIA 2.23:
      (`State.plot`), `run.py` (`_TARGET_KEYWORDS`), `plots.py` (`make_figures`, `FIGURES`,
      moved from `scripts/plot_route.py`, which now calls it), `__main__.py` (`--plot`). New:
      `tests/test_plot_keyword.py`.
+17. **One input file for a run and a search** (new):
+   - `python -m isotopia_py` takes both kinds of file. With `element` and `mass` it runs the
+     target, as before. With `want <isotope>` and no target it runs the optimal-route search
+     (`scripts/optimal_route_v4_step_beam.py`), whose settings are now input keywords with
+     the same names as in a run (`projectile`, `Ebeam`, `thickness`, `Ibeam`, `Tirrad`,
+     `Tcool`, `fluxtotal`, `crosspath`, `region`, `wobtain`, `wprice`) plus `rank`, `exclude`, `radioactive`,
+     `steps`, `seed` and `jobs`. See *Running*.
+   - `want` is the new name of `plot` (both are read); `--want` of `--plot`. `want none` (as
+     `plot none`) turns the figures off, in a search those of its ranked routes (`--no-plot`).
+   - A run refuses an energy range (`Ebeam 5 30`, which ISOTOPIA 2.23 read as `Ebeam 5`) and
+     the search keywords, and a run with neither a target nor `want` says how to give either.
+   - **Changed modules**: `inputdeck.py` (`want`, the checks), `run.py` (`_TARGET_KEYWORDS`),
+     `__main__.py` (choosing run or search, `--want`, `-o` default), `__init__.py`. New:
+     `searchinput.py`, `inputs/run_tc99m.inp`, `inputs/search_tc99m.inp`,
+     `tests/test_input_modes.py`.
