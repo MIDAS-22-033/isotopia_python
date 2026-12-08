@@ -143,6 +143,23 @@ def test_molar_mass_from_endf_record(tmp_path):
 
 # ---------------------------------------------------------------- economic weighting
 
+def test_route_figures_follow_the_economic_ranking(tmp_path, monkeypatch):
+    """The figures of the ranked routes are drawn in the order of summary.txt: mass x economic
+    weight. (Before the economic weights, this read a --rarity option that no longer exists.)"""
+    from types import SimpleNamespace
+    rows = [_row("Ga71", 20.0, 1e-6, 1.2e-5, 1.2e-5), _row("Zn68", 20.0, 1e-6, 1e-5, 1e-5)]
+    rows[0]["econ_weight"], rows[1]["econ_weight"] = 0.5, 1.0     # Zn68 wins on score
+    k0 = opt.PARSYM.index("p")
+    specs = [SimpleNamespace(k0=k0, target=SimpleNamespace(name=t), ebeam=20.0)
+             for t in ("Ga71", "Zn68")]
+    drawn: list[str] = []
+    monkeypatch.setattr(opt, "_route_figures", lambda job: drawn.append(job[1].name))
+    args = opt.parse_args(["Ge70", "-p", "p", "--de", "1"])
+    text = opt.write_route_figures(tmp_path, "Ge70_g", rows, specs, args)
+    assert drawn == ["01_p-Zn68_20MeV", "02_p-Ga71_20MeV"]
+    assert text.index("Zn68") < text.index("Ga71")
+
+
 def test_region_and_weight_arguments():
     args = opt.parse_args(["Cu64", "-p", "p", "--de", "1"])
     assert args.region == "us" and args.w_obtain == 0.0 and args.w_price == 0.0
