@@ -165,6 +165,8 @@ One setting per line, `keyword value`, in any case; `#` starts a comment. Isotop
 | `Tcool` | `1 d` | How long the target cools after the beam |
 | `fluxtotal` | 1e14 | Neutron flux [cm⁻² s⁻¹], for `n` |
 | `crosspath` | `n` | `y`: read your own cross sections in `user.libs/` first |
+| `region` | `us` | Region whose prices and import reliance weight the targets: `us`, `eu`, `cn` (see *Weighting by obtainability and price*) |
+| `wobtain`, `wprice` | 0 | Weights 0-1 of target obtainability and price; a search ranks routes by mass x (1 - wobtain O)(1 - wprice P) |
 
 **Run only**
 
@@ -199,14 +201,13 @@ One setting per line, `keyword value`, in any case; `#` starts a comment. Isotop
 | `rank` | `eoc` | What "best" means: `eoc` most of the isotope at the end of cooling, `eoi` at the end of irradiation, `rate` fastest production at the start |
 | `exclude` | none | A file of nuclides (one per line) that rule out a route: as the target, or as a parent that decays into the isotope |
 | `radioactive` | `n` | `y`: also try radioactive targets |
-| `rarity` | none | A price/obtainability workbook (.xlsx) that scores rare targets lower; add `price` or `obtainability` to choose the basis |
 | `steps` | none | Optimise a beam whose energy changes in N steps (charged particles) |
 | `seed` | 0 | Random seed of the step-beam optimiser |
 | `jobs` | 1 | Runs at the same time |
 
 A search tries every target with a mass number within 5 of the isotope's and ranks the routes.
 It writes `scan.csv`, `summary.txt` and the figures of every ranked route (`plots/`) into `-o`,
-by default `runs/optimal_route/<isotope>/`. File names in `exclude` and `rarity` are relative
+by default `runs/optimal_route/<isotope>/`. The file name in `exclude` is relative
 to the input file's folder. A line that belongs to the other kind of file stops with a
 message that says so (an `Eback` in a search, a `rank` or an energy range in a run).
 `--want <isotope>` on the command line replaces the file's `want` line; `--no-plot` is `want none`.
@@ -782,7 +783,7 @@ Later changes that are not in ISOTOPIA 2.23:
      target, as before. With `want <isotope>` and no target it runs the optimal-route search
      (`scripts/optimal_route_v4_step_beam.py`), whose settings are now input keywords with
      the same names as in a run (`projectile`, `Ebeam`, `thickness`, `Ibeam`, `Tirrad`,
-     `Tcool`, `fluxtotal`, `crosspath`) plus `rank`, `exclude`, `radioactive`, `rarity`,
+     `Tcool`, `fluxtotal`, `crosspath`, `region`, `wobtain`, `wprice`) plus `rank`, `exclude`, `radioactive`,
      `steps`, `seed` and `jobs`. See *Running*.
    - `want` is the new name of `plot` (both are read); `--want` of `--plot`. `want none` (as
      `plot none`) turns the figures off, in a search those of its ranked routes (`--no-plot`).

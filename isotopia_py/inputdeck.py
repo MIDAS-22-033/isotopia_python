@@ -410,7 +410,7 @@ _KEYWORDS = {
 
 # Not in ISOTOPIA 2.23: keywords of a search for the best target (isotopia_py.searchinput). In a
 # run they are a mistake, with an explanation rather than "Wrong keyword".
-_SEARCH_ONLY = ("rank", "exclude", "radioactive", "rarity", "steps", "seed", "jobs")
+_SEARCH_ONLY = ("rank", "exclude", "radioactive", "steps", "seed", "jobs")
 
 
 def checkkeyword(st: State) -> None:

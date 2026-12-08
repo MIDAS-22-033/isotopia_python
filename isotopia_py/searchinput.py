@@ -25,6 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import economics
 from .constants import PARSYM, nuc
 from .inputdeck import NO_PLOT, REPO, parse_nuclide
 from .state import IsotopiaError
@@ -37,13 +38,12 @@ WANT_KEYWORDS = ("want", "plot")
 TARGET_KEYWORDS = ("element", "mass")
 # Keywords a search takes from a run, with the same meaning
 SHARED_KEYWORDS = ("projectile", "ebeam", "thickness", "ibeam", "tirrad", "tcool", "fluxtotal",
-                   "crosspath")
+                   "crosspath", "region", "wobtain", "wprice")
 # Keywords only a search uses, and what each does (shown in error messages)
 SEARCH_KEYWORDS = {
     "rank": "what 'best' means: eoc, eoi or rate",
     "exclude": "a file of nuclides that rule out a route",
     "radioactive": "y: also try radioactive targets",
-    "rarity": "a price/obtainability workbook that weights the ranking",
     "steps": "optimise a beam whose energy changes in N steps",
     "seed": "random seed of the step-beam optimiser",
     "jobs": "number of runs at the same time",
@@ -121,7 +121,7 @@ def search_arguments(lines: list[str], outdir: str | None = None,
     outdir
         Output folder (``-o``); None keeps the script's default, runs/optimal_route/<DI>.
     base
-        Folder of the input file, for the files it names (exclude, rarity).
+        Folder of the input file, for the file it names (exclude).
 
     Raises
     ------
@@ -184,14 +184,18 @@ def search_arguments(lines: list[str], outdir: str | None = None,
             if len(values) != 1:
                 raise _error(line, "exclude takes one file name")
             argv += ["--exclude", _file(values[0], base)]
-        elif key == "rarity":
-            if not 1 <= len(values) <= 2:
-                raise _error(line, "rarity takes a workbook and optionally price or obtainability")
-            argv += ["--rarity", _file(values[0], base)]
-            if len(values) == 2:
-                if values[1].lower() not in ("price", "obtainability"):
-                    raise _error(line, "the rarity basis is price or obtainability")
-                argv += ["--rarity-basis", values[1].lower()]
+        elif key == "region":
+            if len(values) != 1 or values[0].lower() not in economics.REGIONS:
+                raise _error(line, "region is one of: " + "; ".join(
+                    f"{k} = {v}" for k, v in economics.REGION_NAMES.items()))
+            argv += ["--region", values[0].lower()]
+        elif key in ("wobtain", "wprice"):
+            if len(values) != 1:
+                raise _error(line, f"{key} takes one number")
+            value = _number(line, values[0])
+            if not 0.0 <= value <= 1.0:
+                raise _error(line, f"{key} is a weight from 0 to 1")
+            argv += ["--w-obtain" if key == "wobtain" else "--w-price", str(value)]
         else:
             raise _error(line, f"'{key}' is not used in a search, which sets it for every"
                                " candidate target itself. A search uses: want, "

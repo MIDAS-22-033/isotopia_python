@@ -72,6 +72,15 @@ def test_the_script_accepts_the_arguments():
     assert (args.steps, args.seed, args.flux) == (3, 7, 1e13)
 
 
+def test_economic_weights_in_a_search():
+    """region, wobtain and wprice mean the same in a search as in a run (--region, --w-obtain,
+    --w-price of the script, which replaced its --rarity workbook)."""
+    args = opt.parse_args(search_arguments(SEARCH + ["region EU", "wobtain 0.6", "wprice 0.2"]))
+    assert (args.region, args.w_obtain, args.w_price) == ("eu", 0.6, 0.2)
+    args = opt.parse_args(search_arguments(SEARCH))
+    assert (args.region, args.w_obtain, args.w_price) == ("us", 0.0, 0.0)
+
+
 @pytest.mark.parametrize("ebeam, grid", [
     ("Ebeam 16", [16.0]),                    # one energy: every target at 16 MeV
     ("Ebeam 10 13", [10.0, 11.0, 12.0, 13.0]),    # range, 1 MeV step by default
@@ -113,6 +122,9 @@ def test_files_are_found_next_to_the_input(tmp_path):
     (["want Tc99m", "projectile p", "Ebeam 5 30 step"], "Ebeam 5 30 step 0.5"),
     (["want Tc99m", "projectile p", "jobs 1.5"], "whole number"),
     (["want Tc99m", "projectile p", "radioactive maybe"], "give y or n"),
+    (["want Tc99m", "projectile p", "region ru"], "region is one of"),
+    (["want Tc99m", "projectile p", "wprice 1.5"], "weight from 0 to 1"),
+    (["want Tc99m", "projectile p", "rarity prices.xlsx"], "'rarity' is not used in a search"),
 ])
 def test_search_mistakes(lines, message):
     with pytest.raises(IsotopiaError, match=message):
