@@ -1380,15 +1380,16 @@ def _route_figures(job: tuple) -> str:
 def write_route_figures(outdir: Path, di_name: str, rows: list[dict], specs: list[RunSpec], args) -> str:
     """Figures for every ranked route, each at its best energy, in outdir/plots/<rank>_<route>/.
 
-    The routes are those of the ranking in summary.txt (same metric, same rarity weight), and
+    The routes are those of the ranking in summary.txt (same metric, same economic weight), and
     each folder holds the full isotopia_py output of that run plus the figures of
     isotopia_py.plots for the desired isotope. plots/index.txt lists them in rank order.
     """
     from isotopia_py.inputdeck import parse_nuclide as parse_di
     col = METRICS[args.metric][0]
     ok = [r for r in rows if r["status"] == "ok" and r[col] is not None]
-    key = "score" if args.rarity else col
-    ranked = sorted(best_per_route(ok, col).values(), key=lambda r: r[key], reverse=True)
+    # score = mass x economic weight, as in write_outputs (weight 1 when no economics applied)
+    ranked = sorted(best_per_route(ok, col).values(),
+                    key=lambda r: r[col] * r.get("econ_weight", 1.0), reverse=True)
     di = parse_di(di_name)
     jobs, index = [], []
     for rank, r in enumerate(ranked, 1):
