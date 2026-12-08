@@ -100,9 +100,10 @@ def main(argv=None) -> int:
         val = f"{value:.3e} /s" if kind == "beam" else f"{value * 100:.4g} %"
         w(f"  {plots._name(a):9s} -> {plots._name(b):9s} {kind:5s} {text:10s} {val}\n")
     hot = sorted(((n, s) for n, s in tree["hazard"].items() if plots._hot(s)), key=lambda x: -x[1])
-    w("\nRadiological hazard High or above on the tree (score per decay, 0-10):\n")
+    w("\nTotal hazard High or above on the tree (radiological + chemical, 0-10):\n")
     for n, s in hot:
-        w(f"  {plots._name(n):9s} {s:.2f}  {plots._hot(s)[0]}\n")
+        kind = "radioactive" if tree["radioactive"].get(n) else "stable (chemical)"
+        w(f"  {plots._name(n):9s} {s:.2f}  {plots._hot(s)[0]:10s} {kind}\n")
     if not hot:
         w("  none\n")
     (out / "figures_summary.txt").write_text(summary.getvalue(), encoding="utf-8")
