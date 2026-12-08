@@ -1,0 +1,11 @@
+# RUN A TARGET: what does 100-Mo hit by 16 MeV protons make?
+# A run names its target with element and mass.
+projectile p          # p d t h a (charged), n (reactor neutrons) or g (photons)
+element    Mo         # target element
+mass       100        # target mass number (0 = the natural element)
+Ebeam      16         # beam energy into the target [MeV]
+Eback      12         # beam energy out of the back [MeV] (or give thickness instead)
+Ibeam      0.1        # beam current [mA]
+Tirrad     6 h        # beam on for 6 hours
+Tcool      6 h        # then cool for 6 hours
+want       Tc99m      # optional: the figures are drawn for this isotope

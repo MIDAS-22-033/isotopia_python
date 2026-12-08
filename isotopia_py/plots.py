@@ -881,3 +881,141 @@ def animate_decay_tree(st, di: Nuclide, path: str, times=None, net: Network | No
                    duration=int(seconds_per_frame * 1000))
     tree["times"], tree["atoms"], tree["grams"] = times, all_atoms, (curve_t, grams)
     return tree
+
+
+# ----------------------------------------------------------------------------
+# All figures of a run
+# ----------------------------------------------------------------------------
+
+FIGURES = ("mass_vs_irradiation_time.png", "activity.png", "activities_all.png", "layers.png",
+           "decay_tree.png", "decay_tree_scaled.png", "decay_tree.gif", "figures_summary.txt")
+
+
+def eoi_activities(st, net: Network) -> dict:
+    """Activity [Bq] at the end of irradiation of every nuclide of the network."""
+    inv = inventory(net, [float(st.Tir)])
+    return {n: float(inv.activity(n)[0]) for n in inv.nuclides if n != OUTSIDE}
+
+
+def default_daughter(st, net: Network) -> Nuclide | None:
+    """The daughter of the run: the product (not the target) with the largest activity at the
+    end of irradiation. None when the run makes no radioactive product."""
+    target = net.irr.target
+    acts = {n: a for n, a in eoi_activities(st, net).items() if n != target and a > 0}
+    return max(acts, key=acts.get) if acts else None
+
+
+def plot_all_activities(st, path: str, net: Network, n_max: int = 40) -> dict:
+    """Activity [Bq] of every radionuclide the run produces (not the target), over the run's
+    irradiation and cooling, with their total. The ``n_max`` largest by peak activity are
+    drawn; the legend names the 12 largest."""
+    plt = _plt()
+    target = net.irr.target
+    t_end = float(st.Tir) + float(st.Tco)
+    times = np.union1d(np.linspace(0.0, t_end, 600), [float(st.Tir)])
+    inv = inventory(net, times)
+    act = {n: inv.activity(n) for n in inv.nuclides if n not in (OUTSIDE, target)}
+    act = {n: a for n, a in act.items() if a.max() > 0}
+    total = sum(act.values()) if act else np.zeros(len(times))
+    drawn = sorted(act, key=lambda n: -act[n].max())[:n_max]
+    unit, scale = _time_unit(t_end)
+    t = times / scale
+    fig, ax = plt.subplots(figsize=(9.5, 5.6))
+    cmap = plt.get_cmap("tab20")
+    for k, n in enumerate(drawn):
+        ax.plot(t, act[n], lw=1.0, color=cmap(k % 20), label=_name(n) if k < 12 else None)
+    # The total is drawn faint and behind the lines, so a product that dominates it stays visible
+    ax.plot(t, total, color="black", lw=3.0, alpha=0.35, zorder=0, label="total of products")
+    ax.axvline(float(st.Tir) / scale, color="0.4", ls=":", lw=1.2)
+    ax.text(float(st.Tir) / scale, 1.0, " end of irradiation", transform=ax.get_xaxis_transform(),
+            va="top", fontsize=8.5, color="0.3")
+    ax.set_yscale("log")
+    peak = total.max()
+    if peak > 0:
+        ax.set_ylim(peak * 1e-8, peak * 3)
+    ax.set_xlim(0, t[-1])
+    ax.set_xlabel(f"time from start of irradiation [{unit}]")
+    ax.set_ylabel("activity [Bq]")
+    ax.set_title(f"{nuc(st.Ztarget).strip()}-{st.Atarget} + {PARSYM[st.k0]}: activity of all products,"
+                 f" {_duration(float(st.Tir))} irradiation + {_duration(float(st.Tco))} cooling"
+                 f" ({len(act)} radionuclides, {len(drawn)} drawn)", fontsize=10)
+    ax.grid(alpha=0.25, which="both")
+    ax.legend(fontsize=7.5, ncol=3, loc="lower right")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    i_eoi = int(np.searchsorted(times, float(st.Tir)))
+    return {"eoi": {n: float(act[n][i_eoi]) for n in act}, "total_eoi": float(total[i_eoi]),
+            "drawn": drawn}
+
+
+def make_figures(st, di: Nuclide | None, outdir: str, t_max: float | None = None) -> str:
+    """Write every figure of the run into ``outdir``; the summary's text is returned.
+
+    ``di`` is the desired isotope (the input keyword 'plot'); None means the run's daughter
+    (``default_daughter``). The files are those of ``FIGURES``, and ``figures_summary.txt``
+    holds the numbers behind them. ``t_max`` [s] is the longest irradiation of the mass scan
+    (default: 10 DI half-lives). Raises ValueError for a natural target, for a desired isotope
+    the run does not make, and when a run with no daughter has nothing to plot.
+    """
+    os.makedirs(outdir, exist_ok=True)
+
+    def path(name):
+        return os.path.join(outdir, name)
+
+    net = network(st)
+    if di is None:
+        di = default_daughter(st, net)
+        if di is None:
+            raise ValueError("the run makes no radioactive product, so there is nothing to plot")
+        chosen = f"{_name(di)}, the daughter (largest activity at end of irradiation)"
+    else:
+        chosen = f"{_name(di)}, the desired isotope (input keyword plot)"
+        if not float(inventory(net, [float(st.Tir)])[di][0]) > 0:  # zeros if not in network
+            raise ValueError(f"{_name(di)} is not made in this run (no atoms at end of irradiation)")
+    mass = plot_mass_vs_irradiation_time(st, di, path("mass_vs_irradiation_time.png"),
+                                         t_max=t_max, net=net)
+    act = plot_activity(st, di, path("activity.png"), net=net)
+    prod = plot_all_activities(st, path("activities_all.png"), net)
+    stack = plot_layers(st, path("layers.png"))
+    tree = plot_decay_tree(st, di, path("decay_tree.png"), net=net)
+    plot_decay_tree(st, di, path("decay_tree_scaled.png"), net=net, at_time=float(st.Tir))
+    animate_decay_tree(st, di, path("decay_tree.gif"), net=net)
+
+    d = _duration
+    lines = [f"Figures for {_route(st, di)}  ({'double hitting' if st.flaghits else 'single hit'})",
+             f"Plotted: {chosen}",
+             "",
+             f"Optimal irradiation time: {mass['verdict']}",
+             f"  DI half-life {d(mass['half_life']) if mass['half_life'] is not None else 'unknown'}; "
+             f"largest mass in the scan {mass['m_peak']:.4e} g; scan up to {d(mass['times'][-1])}",
+             f"  at the run's Tirrad ({d(mass['t_run'])}): {mass['m_run']:.4e} g",
+             "",
+             f"Activity at end of irradiation: total {act['eoi_total_Bq']:.4e} Bq, "
+             f"{_name(di)} {act['eoi_di_Bq']:.4e} Bq",
+             "  largest other contributors: " + ", ".join(_name(n) for n in act["top"]),
+             "",
+             "Stack along the beam:"]
+    for s in stack:
+        what = "TARGET " if s["target"] else f"layer {s['number']} "
+        energies = ("not reached" if not s["reached"] else
+                    f"{s['E_in']:.4g} MeV in, beam stops at {s['reach']:.4g} cm" if s["E_out"] == 0
+                    else f"{s['E_in']:.4g} -> {s['E_out']:.4g} MeV")
+        lines.append(f"  {what}{s['name']:8s} {s['cm']:.4g} cm   {energies}")
+    lines += ["", "Decay tree edges (from -> to: kind, value):"]
+    for a, b, kind, value, text in sorted(tree["edges"], key=lambda e: (tree["depth"][e[0]], e[0], e[1])):
+        val = f"{value:.3e} /s" if kind == "beam" else f"{value * 100:.4g} %"
+        lines.append(f"  {_name(a):9s} -> {_name(b):9s} {kind:5s} {text:10s} {val}")
+    hot = sorted(((n, s) for n, s in tree["hazard"].items() if _hot(s)), key=lambda x: -x[1])
+    lines += ["", "Total hazard High or above on the tree (radiological + chemical, 0-10):"]
+    lines += [f"  {_name(n):9s} {s:.2f}  {_hot(s)[0]:10s} "
+              + ("radioactive" if tree["radioactive"].get(n) else "stable (chemical)")
+              for n, s in hot] or ["  none"]
+    top = sorted(prod["eoi"].items(), key=lambda kv: -kv[1])[:15]
+    lines += ["", f"Products at end of irradiation: {len(prod['eoi'])} radionuclides, total "
+              f"{prod['total_eoi']:.4e} Bq; largest (activities_all.png draws {len(prod['drawn'])}):"]
+    lines += [f"  {_name(n):9s} {a:.4e} Bq" for n, a in top]
+    summary = "\n".join(lines) + "\n"
+    with open(path("figures_summary.txt"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(summary)
+    return summary

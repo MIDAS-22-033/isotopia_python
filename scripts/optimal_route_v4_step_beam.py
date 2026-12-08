@@ -19,6 +19,9 @@ by later searches for any DI with the same projectile, target, energy, thickness
 and times (isotopia_py.run_cache). The first full sweep is slow; later ones read
 from the cache.
 
+The same search from an input file (README, Running): `python -m isotopia_py search.inp`, with
+`want Cu64` and no element or mass in the file (isotopia_py/searchinput.py builds these options).
+
 Outputs (in --out, default runs/optimal_route/<DI>):
     scan.csv     one row per run (route, Ebeam, Eback, masses, status)
     summary.txt  assumptions, best route per target, overall best, warnings
@@ -1366,6 +1369,57 @@ def write_outputs(outdir: Path, di_name: str, rows: list[dict], warnings: list[s
 # Main
 # ----------------------------------------------------------------------------
 
+def _route_figures(job: tuple) -> str:
+    """Run one route at its best energy and draw its figures (a worker: picklable)."""
+    from isotopia_py import plots
+    spec, folder, di = job
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "isotopia.out", "w", encoding="utf-8", newline="\n") as fh:
+        st = run(spec.lines, out=fh, outdir=str(folder))
+    plots.make_figures(st, di, str(folder))
+    return str(folder)
+
+
+def write_route_figures(outdir: Path, di_name: str, rows: list[dict], specs: list[RunSpec], args) -> str:
+    """Figures for every ranked route, each at its best energy, in outdir/plots/<rank>_<route>/.
+
+    The routes are those of the ranking in summary.txt (same metric, same economic weight), and
+    each folder holds the full isotopia_py output of that run plus the figures of
+    isotopia_py.plots for the desired isotope. plots/index.txt lists them in rank order.
+    """
+    from isotopia_py.inputdeck import parse_nuclide as parse_di
+    col = METRICS[args.metric][0]
+    ok = [r for r in rows if r["status"] == "ok" and r[col] is not None]
+    # score = mass x economic weight, as in write_outputs (weight 1 when no economics applied)
+    ranked = sorted(best_per_route(ok, col).values(),
+                    key=lambda r: r[col] * r.get("econ_weight", 1.0), reverse=True)
+    di = parse_di(di_name)
+    jobs, index = [], []
+    for rank, r in enumerate(ranked, 1):
+        if not r[col] or r[col] <= 0:
+            continue                      # no production on this route: nothing to draw
+        spec = next((s for s in specs if PARSYM[s.k0] == r["projectile"]
+                     and s.target.name == r["target"] and s.ebeam == r["Ebeam_MeV"]), None)
+        if spec is None:
+            continue
+        e = "reactor" if r["Ebeam_MeV"] is None else f"{r['Ebeam_MeV']:g}MeV"
+        folder = outdir / "plots" / f"{rank:02d}_{r['projectile']}-{r['target']}_{e}"
+        jobs.append((spec, folder, di))
+        index.append(f"{rank:2d}. {_route(r, di_name)}   {col} = {r[col]:.4e}   -> {folder.name}")
+    if jobs:
+        print(f"drawing the figures of {len(jobs)} routes ...", file=sys.stderr)
+        if args.jobs > 1:
+            with ProcessPoolExecutor(args.jobs) as pool:
+                list(pool.map(_route_figures, jobs))
+        else:
+            for job in jobs:
+                _route_figures(job)
+    text = "\n".join(index) + "\n" if index else "no route produced the DI: no figures\n"
+    (outdir / "plots").mkdir(parents=True, exist_ok=True)
+    (outdir / "plots" / "index.txt").write_text(text, encoding="utf-8")
+    return text
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("di", help="desired isotope, e.g. Tc99_m1, Cu64, Tc99_g")
@@ -1406,6 +1460,8 @@ def parse_args(argv=None):
                     help="read cross sections from user.libs/ first, the default library for the rest")
     ap.add_argument("--jobs", type=int, default=1, help="parallel worker processes (default 1)")
     ap.add_argument("--out", default=None, help="output directory (default runs/optimal_route/<DI>)")
+    ap.add_argument("--no-plot", action="store_true",
+                    help="draw no figures of the ranked routes (plots/ is not written)")
     ap.add_argument("--cache", default=str(ROOT / "runs" / "cache"),
                     help="folder of saved ISOTOPIA runs, reused for any DI (default runs/cache)")
     ap.add_argument("--no-cache", action="store_true", help="run every case afresh and save nothing")
@@ -1510,6 +1566,8 @@ def main(argv=None) -> int:
 
     outdir = Path(args.out) if args.out else ROOT / "runs" / "optimal_route" / di_name
     print(write_outputs(outdir, di_name, rows, warnings, args))
+    if not args.no_plot:
+        print(write_route_figures(outdir, di_name, rows, specs, args))
     print(f"results in {outdir}", file=sys.stderr)
     return 0
 
