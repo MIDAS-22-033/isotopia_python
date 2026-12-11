@@ -18,8 +18,21 @@ def test_natural_element_all_regions():
 def test_isotope_row_and_fallback():
     u235 = E.lookup(92, 235, 0)
     assert u235.exact and u235.price_usd_per_g > E.lookup(92).price_usd_per_g
-    mo100 = E.lookup(42, 100, 0)          # no Mo-100 row: falls back to natural Mo
-    assert not mo100.exact and mo100.price_usd_per_g == E.lookup(42).price_usd_per_g
+    mo95 = E.lookup(42, 95, 0)            # no Mo-95 row: falls back to natural Mo
+    assert not mo95.exact and mo95.price_usd_per_g == E.lookup(42).price_usd_per_g
+
+
+def test_hydrogen_and_key_isotope_rows():
+    h = E.lookup(1)
+    h1, d, t = E.lookup(1, 1, 0), E.lookup(1, 2, 0), E.lookup(1, 3, 0)
+    assert h1.exact and h1.price_usd_per_g == h.price_usd_per_g     # natural H is 99.985% H-1
+    assert d.exact and t.exact and h.price_usd_per_g < d.price_usd_per_g < t.price_usd_per_g
+    for Z, A in [(2, 3), (3, 6), (3, 7), (5, 10), (6, 13), (7, 15), (8, 18), (20, 48), (28, 64),
+                 (30, 68), (42, 98), (42, 100), (70, 176), (88, 226)]:
+        for region in E.REGIONS:
+            e = E.lookup(Z, A, 0, region)
+            assert e.exact and e.price_usd_per_g > 0 and 0.0 <= e.price_index <= 1.0, (Z, A, region)
+            assert e.price_source, (Z, A, region)
 
 
 def test_isomer_row():
@@ -59,8 +72,8 @@ def test_describe_names_form_and_sources():
     assert c.region == E.DEFAULT_REGION == "us"
     text = c.describe("C12")
     assert "anthracite coal" in text and "United States" in text and "source:" in text
-    mo100 = E.lookup(42, 100, 0, "eu").describe("Mo100")
-    assert "Europe" in mo100 and "natural-element price" in mo100 and mo100.startswith("Mo100")
+    mo95 = E.lookup(42, 95, 0, "eu").describe("Mo95")
+    assert "Europe" in mo95 and "natural-element price" in mo95 and mo95.startswith("Mo95")
 
 
 # ---------------------------------------------------------------- input keywords
