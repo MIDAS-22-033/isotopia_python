@@ -3,8 +3,10 @@
 Reads ``element_economics.csv`` (exported from the "Pysotopia indices" sheet of
 Element_Prices_per_Gram_USD.xlsx). Rows are keyed like the rest of isotopia_py:
 ``(Z, A, isomer)``, with ``A = 0, isomer = -1`` for the natural element and
-explicit rows for a few isotopes whose price differs a lot from the element's
-(deuterium, Tc-99m, U-235, U-233, Pu-239/242/244, Cf-249/252, ...).
+explicit rows for isotopes whose price differs a lot from the element's: hydrogen
+(H-1 at the natural price, deuterium, tritium), enriched stable targets (He-3, Li-6/7,
+B-10/11, C-13, N-15, O-17/18, Ca-44/48, Ni-64, Zn-68, Mo-98/100, Te-124/130, Yb-176, ...)
+and radionuclides (Tc-99m, Mo-99, I-131, Ra-226, U-235, U-233, Pu-239/242/244, Cf-249/252, ...).
 
 For each region (``"us"``, ``"eu"``, ``"cn"``) a row gives:
 
